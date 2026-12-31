@@ -1072,13 +1072,28 @@ export default function App() {
         </AriaToolbar>
       </aside>
 
-      {/* BOTTOM-CENTER OPTIONS TOOLBAR: Grouped React Aria Popovers, Selects & Icon Buttons */}
-      <div className="pointer-events-none fixed bottom-4 left-4 right-4 z-30 flex justify-center">
-        <AriaToolbar
-          aria-label="Element options"
-          style={{ WebkitOverflowScrolling: 'touch' }}
-          className={`pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto touch-pan-x no-scrollbar rounded-2xl border p-2 ${island}`}
-        >
+      {/* BOTTOM DOCK: Zoom + History (left / top-stack on mobile) & Element Options (center/right, never overlapping) */}
+      <div className="pointer-events-none fixed bottom-4 left-4 right-4 z-30 flex flex-col items-start gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <AriaToolbar aria-label="Zoom controls" className={`pointer-events-auto flex items-center gap-1 rounded-2xl border p-1.5 ${island}`}>
+            <AriaButton onPress={() => stageRef.current?.zoomBy(1 / 1.15)} title="Zoom out" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
+              <IconZoomOut size={19} stroke={2} />
+            </AriaButton>
+            <CanvasZoomReadout buttonRef={zoomLabelRef} fitContent={fitContent} hoverItem={hoverItem} />
+            <AriaButton onPress={() => stageRef.current?.zoomBy(1.15)} title="Zoom in" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
+              <IconZoomIn size={19} stroke={2} />
+            </AriaButton>
+          </AriaToolbar>
+
+          <HistoryControls island={island} hoverItem={hoverItem} />
+        </div>
+
+        <div className="flex w-full min-w-0 flex-1 justify-center xl:pr-[140px] 2xl:pr-[240px]">
+          <AriaToolbar
+            aria-label="Element options"
+            style={{ WebkitOverflowScrolling: 'touch' }}
+            className={`pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto touch-pan-x no-scrollbar rounded-2xl border p-2 ${island}`}
+          >
           {/* Stroke Color (React Aria Popover) */}
           <AriaPopover
             isDark={isDark}
@@ -1967,28 +1982,14 @@ export default function App() {
               </AriaButton>
             </>
           )}
-        </AriaToolbar>
-      </div>
-
-      {/* EXCALIDRAW-STYLE BOTTOM-LEFT ISLANDS: Zoom + Undo/Redo */}
-      <div className="pointer-events-none fixed bottom-20 left-4 z-20 flex items-center gap-2.5 sm:bottom-4">
-        <AriaToolbar aria-label="Zoom controls" className={`pointer-events-auto flex items-center gap-1 rounded-2xl border p-1.5 ${island}`}>
-          <AriaButton onPress={() => stageRef.current?.zoomBy(1 / 1.15)} title="Zoom out" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
-            <IconZoomOut size={19} stroke={2} />
-          </AriaButton>
-          <CanvasZoomReadout buttonRef={zoomLabelRef} fitContent={fitContent} hoverItem={hoverItem} />
-          <AriaButton onPress={() => stageRef.current?.zoomBy(1.15)} title="Zoom in" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
-            <IconZoomIn size={19} stroke={2} />
-          </AriaButton>
-        </AriaToolbar>
-
-        <HistoryControls island={island} hoverItem={hoverItem} />
+          </AriaToolbar>
+        </div>
       </div>
 
       {layersOpen && (
         <aside
           aria-labelledby="layers-title"
-          className={`fixed top-16 bottom-28 left-16 right-3 z-30 flex max-w-72 flex-col overflow-hidden rounded-2xl border sm:bottom-16 sm:right-auto sm:w-64 ${island}`}
+          className={`fixed top-16 bottom-36 left-16 right-3 z-30 flex max-w-72 flex-col overflow-hidden rounded-2xl border sm:right-auto sm:w-64 lg:bottom-20 ${island}`}
           onKeyDown={(e) => {
             if (e.key === 'Escape') {
               e.stopPropagation();
