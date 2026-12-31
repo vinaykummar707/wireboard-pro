@@ -1,0 +1,172 @@
+export type ToolType =
+  | 'select'
+  | 'hand'
+  | 'pen'
+  | 'pen-arrow'
+  | 'highlighter'
+  | 'eraser'
+  | 'rect'
+  | 'ellipse'
+  | 'diamond'
+  | 'triangle'
+  | 'callout'
+  | 'line'
+  | 'arrow'
+  | 'text'
+  | 'sticky'
+  | 'frame'
+  | 'image'
+  | 'laser';
+
+export type StrokeStyle = 'solid' | 'dashed' | 'dotted';
+export type ArrowHead = 'none' | 'arrow' | 'double' | 'dot' | 'diamond';
+export type ConnectorStyle = 'straight' | 'curved' | 'elbow';
+export type AnchorSide = 'top' | 'right' | 'bottom' | 'left';
+export type GridMode = 'dots' | 'lines' | 'cross' | 'none';
+export type ThemeMode = 'light' | 'dark';
+export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie';
+
+export interface ConnectorBind {
+  id: string;
+  anchor: AnchorSide;
+}
+
+export type AutoLayoutDirection = 'vertical' | 'horizontal' | 'wrap';
+export type AutoLayoutJustify = 'start' | 'center' | 'end' | 'space-between';
+export type AutoLayoutAlign = 'start' | 'center' | 'end' | 'stretch';
+export type AutoLayoutSizing = 'fixed' | 'hug';
+export type ChildLayoutPosition = 'flow' | 'absolute';
+export type ChildAlignSelf = 'auto' | 'start' | 'center' | 'end' | 'stretch';
+
+export interface FrameAutoLayout {
+  enabled: boolean;
+  direction: AutoLayoutDirection;
+  gap: number;
+  padding: number;
+  justify: AutoLayoutJustify;
+  align: AutoLayoutAlign;
+  sizing: AutoLayoutSizing;
+}
+
+export const HAND_FONTS: { id: HandFontId; label: string; family: string }[] = [
+  { id: 'patrick', label: 'Patrick Hand', family: '"Patrick Hand", "Segoe Print", cursive' },
+  { id: 'caveat', label: 'Caveat', family: '"Caveat", "Bradley Hand", cursive' },
+  { id: 'architects', label: 'Architects', family: '"Architects Daughter", "Chalkboard SE", cursive' },
+  { id: 'kalam', label: 'Kalam', family: '"Kalam", "Segoe Print", cursive' },
+  { id: 'indie', label: 'Indie Flower', family: '"Indie Flower", "Comic Sans MS", cursive' },
+];
+
+export type WireCategory =
+  | 'all'
+  | 'mf-nav'
+  | 'mf-forms'
+  | 'mf-cards'
+  | 'mf-data'
+  | 'mf-layouts'
+  | 'frames'
+  | 'nav'
+  | 'inputs'
+  | 'content'
+  | 'overlays';
+
+export type WireFidelity = 'low' | 'mid';
+
+export interface Point {
+  x: number;
+  y: number;
+}
+
+export interface Camera {
+  x: number;
+  y: number;
+  zoom: number;
+}
+
+export interface CanvasElement {
+  id: string;
+  type: string; // ToolType | 'wf-*' | 'mf-*'
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  x2?: number;
+  y2?: number;
+  points?: Point[];
+  stroke: string;
+  fill: string;
+  strokeWidth: number;
+  strokeStyle?: StrokeStyle;
+  arrowHead?: ArrowHead;
+  connectorStyle?: ConnectorStyle;
+  startBind?: ConnectorBind;
+  endBind?: ConnectorBind;
+  imageSrc?: string;
+  opacity?: number;
+  radius?: number;
+  fontSize?: number;
+  fontFamily?: string;
+  text?: string;
+  locked?: boolean;
+  hidden?: boolean;
+  groupId?: string;
+  autoLayout?: FrameAutoLayout;
+  parentFrameId?: string;
+  layoutPosition?: ChildLayoutPosition;
+  alignSelf?: ChildAlignSelf;
+  flexGrow?: 0 | 1;
+  containerOnly?: boolean;
+  vector?: {
+    path: string;
+    bounds: Bounds;
+    dash: number[];
+    lineCap: CanvasLineCap;
+    lineJoin: CanvasLineJoin;
+    shadow?: { color: string; blur: number; offsetY: number };
+  };
+  textPlacement?: {
+    offsetX: number;
+    offsetY: number;
+    align: 'left' | 'center' | 'right';
+    weight: string;
+    maxWidth?: number;
+  };
+}
+
+export interface BoardPage {
+  id: string;
+  name: string;
+  elements: CanvasElement[];
+  camera: Camera;
+  background?: string;
+}
+
+export interface Bounds {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface WireframeDef {
+  id: string;
+  cat: Exclude<WireCategory, 'all'>;
+  fidelity?: WireFidelity;
+  name: string;
+  w: number;
+  h: number;
+  text: string;
+  defaultFill?: string;
+  svg: string;
+}
+
+export interface StyleState {
+  stroke: string;
+  fill: string;
+  strokeWidth: number;
+  strokeStyle: StrokeStyle;
+  arrowHead: ArrowHead;
+  connectorStyle: ConnectorStyle;
+  opacity: number;
+  radius: number;
+  fontSize: number;
+}

@@ -1,0 +1,527 @@
+import { create } from 'zustand';
+import {
+  HAND_FONTS,
+  type BoardPage,
+  type Camera,
+  type CanvasElement,
+  type GridMode,
+  type HandFontId,
+  type StyleState,
+  type ThemeMode,
+  type ToolType,
+} from '../types/canvas';
+import { buildTemplate } from '../data/templates';
+import { readPersistedBoard, type PersistedBoard } from './boardStorage';
+import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
+import { createIndexedBoardStorage } from './indexedBoardPersistence';
+import { shareElements } from './shareElements';
+
+const storage = createIndexedBoardStorage();
+const RECOVERY_KEY = 'wireboard-pro-pending-save';
+const newToken = () => `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+type SaveIntent = { kind: 'document' | 'view'; token: string };
+type SaveJob = { kind: 'document'; token: string; board: PersistedBoard } | { kind: 'view'; token: string; view: BoardView };
+type Recovery = { base: string | null; writing: string | null; job: SaveJob };
+
+let saveTimer: number | null = null;
+let pendingSave: SaveIntent | null = null;
+let activeSave: SaveJob | null = null;
+let flushing: Promise<void> | null = null;
+let hydrating: Promise<void> | null = null;
+
+function readRecovery(): Recovery | null {
+  try {
+    const value = JSON.parse(window.sessionStorage.getItem(RECOVERY_KEY) ?? 'null');
+    return typeof value?.job?.token === 'string' ? value : null;
+  } catch {
+    return null;
+  }
+}
+
+function clearRecovery(token: string) {
+  try {
+    if (readRecovery()?.job.token === token) window.sessionStorage.removeItem(RECOVERY_KEY);
+  } catch {
+    // The IndexedDB transaction has already committed.
+  }
+}
+
+function makeJob(intent: SaveIntent, forceDocument = false): SaveJob {
+  const state = useBoardStore.getState();
+  if (intent.kind === 'document' || forceDocument || !storage.revision) {
+    return { kind: 'document', token: intent.token, board: getBoardDocument(state) };
+  }
+  return {
+    kind: 'view',
+    token: intent.token,
+    view: {
+      activePageId: state.activePageId,
+      cameras: Object.fromEntries(state.pages.map((page) => [
+        page.id, page.id === state.activePageId ? state.camera : page.camera,
+      ])),
+    },
+  };
+}
+
+async function drainSaves() {
+  while (pendingSave) {
+    const intent = pendingSave;
+    pendingSave = null;
+    const job = makeJob(intent);
+    activeSave = job;
+    try {
+      if (job.kind === 'document') await storage.writeDocument(job.board, job.token);
+      else await storage.writeView(job.view, job.token);
+      clearRecovery(job.token);
+      if (useBoardStore.getState().saveError) useBoardStore.setState({ saveError: false });
+    } catch {
+      // A newer intent still includes the edits from the failed transaction.
+      const queued = pendingSave as SaveIntent | null;
+      pendingSave = {
+        token: queued?.token ?? intent.token,
+        kind: job.kind === 'document' ? 'document' : queued?.kind ?? 'view',
+      };
+      if (!useBoardStore.getState().saveError) useBoardStore.setState({ saveError: true });
+      break;
+    } finally {
+      activeSave = null;
+    }
+  }
+}
+
+export function flushBoardSave(): Promise<void> {
+  if (saveTimer !== null) window.clearTimeout(saveTimer);
+  saveTimer = null;
+  if (!flushing && pendingSave) {
+    flushing = drainSaves().finally(() => { flushing = null; });
+  }
+  return flushing ?? Promise.resolve();
+}
+
+export function checkpointBoardSave() {
+  const job = pendingSave ? makeJob(pendingSave, activeSave?.kind === 'document') : activeSave;
+  if (job) {
+    try {
+      // Page teardown can interrupt an async transaction. Keep a short-lived
+      // tab-local fallback for small pending saves, never for ordinary writes.
+      const recovery: Recovery = {
+        job, base: storage.revision, writing: activeSave?.kind === 'document' ? activeSave.token : null,
+      };
+      const encoded = JSON.stringify(recovery);
+      if (encoded.length <= 750_000) window.sessionStorage.setItem(RECOVERY_KEY, encoded);
+    } catch {
+      // The IndexedDB flush is still attempted if tab storage is unavailable.
+    }
+  }
+  return flushBoardSave();
+}
+
+function scheduleSave(kind: SaveIntent['kind'] = 'document') {
+  if (typeof window === 'undefined') return;
+  pendingSave = { kind: pendingSave?.kind === 'document' ? 'document' : kind, token: newToken() };
+  if (saveTimer !== null) window.clearTimeout(saveTimer);
+  saveTimer = window.setTimeout(flushBoardSave, 350);
+}
+
+interface BoardStore {
+  title: string;
+  theme: ThemeMode;
+  canvasFont: HandFontId;
+  gridMode: GridMode;
+  pageBackground: string | undefined;
+  snapToGrid: boolean;
+  sketchMode: boolean;
+  showMinimap: boolean;
+  tool: ToolType;
+  camera: Camera;
+  elements: CanvasElement[];
+  selectedIds: string[];
+  style: StyleState;
+  history: CanvasElement[][];
+  historyIdx: number;
+  pages: BoardPage[];
+  activePageId: string;
+  saveError: boolean;
+  loadWarning: string | null;
+
+  setTitle: (title: string) => void;
+  setTheme: (theme: ThemeMode) => void;
+  setCanvasFont: (font: HandFontId) => void;
+  setGridMode: (mode: GridMode) => void;
+  setPageBackground: (background?: string) => void;
+  cycleGrid: () => void;
+  toggleSnap: () => void;
+  toggleSketchMode: () => void;
+  toggleMinimap: () => void;
+  setTool: (tool: ToolType) => void;
+  setCamera: (cam: Camera, persist?: boolean) => void;
+  setSelectedIds: (ids: string[]) => void;
+  updateStyle: (patch: Partial<StyleState>) => void;
+  setElements: (els: CanvasElement[], push?: boolean) => void;
+  commitHistory: () => void;
+  undo: () => void;
+  redo: () => void;
+  loadTemplate: (name: 'mobile' | 'tablet' | 'web' | 'ecosystem') => void;
+  clearBoard: () => void;
+  addPage: (name?: string) => void;
+  switchPage: (id: string) => void;
+  renamePage: (id: string, name: string) => void;
+  deletePage: (id: string) => void;
+  restoreBoard: (board: PersistedBoard) => void;
+}
+
+export let hasSavedBoard = false;
+const defaultPage: BoardPage = {
+  id: 'page_1',
+  name: 'Page 1',
+  elements: buildTemplate('mobile'),
+  camera: { x: 0, y: 0, zoom: 1 },
+};
+
+type PageHistory = Pick<BoardStore, 'history' | 'historyIdx'>;
+const inactiveHistories = new Map<string, PageHistory>();
+
+function historyWithCurrent({ elements, history, historyIdx }: BoardStore): PageHistory {
+  const shared = shareElements(history[historyIdx], elements);
+  if (history[historyIdx] === shared) return { history, historyIdx };
+  const next = [...history.slice(0, historyIdx + 1), shared].slice(-60);
+  return { history: next, historyIdx: next.length - 1 };
+}
+
+function takeHistory(page: BoardPage): PageHistory {
+  const savedHistory = inactiveHistories.get(page.id);
+  inactiveHistories.delete(page.id);
+  return savedHistory ?? { history: [page.elements], historyIdx: 0 };
+}
+
+export function getBoardDocument(s: BoardStore): PersistedBoard {
+  return {
+    title: s.title,
+    theme: s.theme,
+    canvasFont: s.canvasFont,
+    gridMode: s.gridMode,
+    snapToGrid: s.snapToGrid,
+    sketchMode: s.sketchMode,
+    pages: s.pages.map((page) => page.id === s.activePageId
+      ? { ...page, elements: s.elements, camera: s.camera, background: s.pageBackground }
+      : page),
+    activePageId: s.activePageId,
+  };
+}
+
+function updateActiveElements(state: BoardStore, elements: CanvasElement[]) {
+  return {
+    elements,
+    pages: state.pages.map((page) => page.id === state.activePageId ? { ...page, elements } : page),
+  };
+}
+
+export const useBoardStore = create<BoardStore>((set, get) => ({
+  title: 'Mobile App Pro',
+  theme: 'light',
+  canvasFont: 'patrick',
+  gridMode: 'dots',
+  pageBackground: undefined,
+  snapToGrid: false,
+  sketchMode: false,
+  showMinimap: true,
+  tool: 'select',
+  camera: defaultPage.camera,
+  elements: defaultPage.elements,
+  selectedIds: [],
+  style: {
+    stroke: '#0f172a',
+    fill: 'transparent',
+    strokeWidth: 2,
+    strokeStyle: 'solid',
+    arrowHead: 'arrow',
+    connectorStyle: 'straight',
+    opacity: 1,
+    radius: 10,
+    fontSize: 18,
+  },
+  history: [defaultPage.elements],
+  historyIdx: 0,
+  pages: [defaultPage],
+  activePageId: defaultPage.id,
+  saveError: false,
+  loadWarning: null,
+
+  setTitle: (title) => { set({ title }); scheduleSave(); },
+  setTheme: (theme) => { set({ theme }); scheduleSave(); },
+  setCanvasFont: (canvasFont) => {
+    const family = HAND_FONTS.find((f) => f.id === canvasFont)?.family || HAND_FONTS[0].family;
+    set((s) => ({
+      canvasFont,
+      ...updateActiveElements(s, shareElements(s.elements, s.elements.map((el) => ({ ...el, fontFamily: family })))),
+    }));
+    get().commitHistory();
+    scheduleSave();
+  },
+  setGridMode: (gridMode) => { set({ gridMode }); scheduleSave(); },
+  setPageBackground: (pageBackground) => {
+    set((s) => ({
+      pageBackground,
+      pages: s.pages.map((page) => (page.id === s.activePageId ? { ...page, background: pageBackground } : page)),
+    }));
+    scheduleSave();
+  },
+  cycleGrid: () => {
+    set((s) => {
+      const order: GridMode[] = ['dots', 'lines', 'cross', 'none'];
+      return { gridMode: order[(order.indexOf(s.gridMode) + 1) % order.length] };
+    });
+    scheduleSave();
+  },
+  toggleSnap: () => { set((s) => ({ snapToGrid: !s.snapToGrid })); scheduleSave(); },
+  toggleSketchMode: () => { set((s) => ({ sketchMode: !s.sketchMode })); scheduleSave(); },
+  toggleMinimap: () => set((s) => ({ showMinimap: !s.showMinimap })),
+  setTool: (tool) => set({ tool }),
+  setCamera: (camera, persist = true) => {
+    const previous = get().camera;
+    if (camera.x === previous.x && camera.y === previous.y && camera.zoom === previous.zoom) return;
+    set({ camera });
+    if (persist) scheduleSave('view');
+  },
+  setSelectedIds: (selectedIds) => set({ selectedIds }),
+
+  updateStyle: (patch) => {
+    const { style, selectedIds, elements } = get();
+    const nextStyle = { ...style, ...patch };
+    if (selectedIds.length > 0) {
+      const nextEls = elements.map((el) =>
+        selectedIds.includes(el.id) && !el.locked ? { ...el, ...patch } : el
+      );
+      const shared = shareElements(elements, nextEls);
+      set((s) => ({ style: nextStyle, ...(shared !== elements ? updateActiveElements(s, shared) : {}) }));
+      get().commitHistory();
+      if (get().elements !== elements) scheduleSave();
+    } else {
+      set({ style: nextStyle });
+    }
+  },
+
+  setElements: (elements, push = false) => {
+    const previous = get().elements;
+    const shared = shareElements(previous, elements);
+    if (shared !== previous) {
+      set((s) => updateActiveElements(s, shared));
+      scheduleSave();
+    }
+    if (push) get().commitHistory();
+  },
+
+  commitHistory: () => {
+    const current = get();
+    const next = historyWithCurrent(current);
+    if (next.history !== current.history) {
+      const snapshot = next.history[next.historyIdx];
+      set({ ...next, ...(snapshot !== current.elements ? updateActiveElements(current, snapshot) : {}) });
+    }
+  },
+
+  undo: () => {
+    const { historyIdx, history } = get();
+    if (historyIdx <= 0) return;
+    const nextIdx = historyIdx - 1;
+    const restored = history[nextIdx];
+    set((s) => ({ ...updateActiveElements(s, restored), historyIdx: nextIdx, selectedIds: [] }));
+    scheduleSave();
+  },
+
+  redo: () => {
+    const { historyIdx, history } = get();
+    if (historyIdx >= history.length - 1) return;
+    const nextIdx = historyIdx + 1;
+    const restored = history[nextIdx];
+    set((s) => ({ ...updateActiveElements(s, restored), historyIdx: nextIdx, selectedIds: [] }));
+    scheduleSave();
+  },
+
+  loadTemplate: (name) => {
+    const current = get();
+    current.setElements(buildTemplate(name), true);
+    current.setSelectedIds([]);
+  },
+
+  clearBoard: () => {
+    const current = get();
+    current.setElements([], true);
+    current.setSelectedIds([]);
+  },
+
+  addPage: (name) => {
+    const current = get();
+    const { pages: synced } = getBoardDocument(current);
+    inactiveHistories.set(current.activePageId, historyWithCurrent(current));
+    let id = 'page_' + Date.now();
+    while (synced.some((page) => page.id === id)) id += '_';
+    const newPage: BoardPage = {
+      id,
+      name: name || `Page ${synced.length + 1}`,
+      elements: [],
+      camera: { x: 0, y: 0, zoom: 1 },
+    };
+    set({
+      pages: [...synced, newPage],
+      activePageId: id,
+      elements: [],
+      camera: newPage.camera,
+      pageBackground: undefined,
+      selectedIds: [],
+      history: [[]],
+      historyIdx: 0,
+    });
+    scheduleSave();
+  },
+
+  switchPage: (id) => {
+    const current = get();
+    if (id === current.activePageId) return;
+    const { pages } = getBoardDocument(current);
+    const target = pages.find((page) => page.id === id);
+    if (!target) return;
+    inactiveHistories.set(current.activePageId, historyWithCurrent(current));
+    set({
+      pages,
+      activePageId: id,
+      elements: target.elements,
+      camera: target.camera,
+      pageBackground: target.background,
+      selectedIds: [],
+      ...takeHistory(target),
+    });
+    scheduleSave('view');
+  },
+
+  renamePage: (id, name) => {
+    const trimmed = name.trim();
+    if (!trimmed) return;
+    set((s) => ({
+      pages: s.pages.map((p) => (p.id === id ? { ...p, name: trimmed } : p)),
+    }));
+    scheduleSave();
+  },
+
+  deletePage: (id) => {
+    const { pages, activePageId } = get();
+    if (pages.length <= 1 || !pages.some((page) => page.id === id)) return;
+    inactiveHistories.delete(id);
+    const nextPages = pages.filter((p) => p.id !== id);
+    if (id === activePageId) {
+      const fallback = nextPages[0];
+      set({
+        pages: nextPages,
+        activePageId: fallback.id,
+        elements: fallback.elements,
+        camera: fallback.camera || { x: 0, y: 0, zoom: 1 },
+        pageBackground: fallback.background,
+        selectedIds: [],
+        ...takeHistory(fallback),
+      });
+    } else {
+      set({ pages: nextPages });
+    }
+    scheduleSave();
+  },
+
+  restoreBoard: (board) => {
+    const activePage = board.pages.find((page) => page.id === board.activePageId);
+    if (!activePage) return;
+    inactiveHistories.clear();
+    set({
+      ...board,
+      elements: activePage.elements,
+      camera: activePage.camera,
+      pageBackground: activePage.background,
+      selectedIds: [],
+      tool: 'select',
+      loadWarning: null,
+      ...takeHistory(activePage),
+    });
+    scheduleSave();
+    flushBoardSave();
+  },
+}));
+
+export function hydrateBoardStorage() {
+  return hydrating ??= hydrate();
+}
+
+async function hydrate() {
+  const recovery = readRecovery();
+  let board: PersistedBoard | null = null;
+  let warning: string | null = null;
+  let saveError = false;
+  try {
+    const saved = await storage.read();
+    board = saved.board;
+    if (saved.recovered) warning = 'Some saved board data could not be recovered.';
+    if (recovery) {
+      const { job } = recovery;
+      const sameDocument = saved.revision === recovery.base || saved.revision === recovery.writing;
+      if (saved.token === job.token || !sameDocument) {
+        clearRecovery(job.token);
+      } else if (job.kind === 'document') {
+        const recovered = readPersistedBoard(job.board).board;
+        if (recovered) {
+          board = recovered;
+          try {
+            await storage.writeDocument(recovered, job.token);
+            clearRecovery(job.token);
+          } catch {
+            pendingSave = { kind: 'document', token: job.token };
+            saveError = true;
+          }
+        }
+      } else if (board) {
+        applyBoardView(board, job.view);
+        try {
+          await storage.writeView(job.view, job.token);
+          clearRecovery(job.token);
+        } catch {
+          pendingSave = { kind: 'view', token: job.token };
+          saveError = true;
+        }
+      }
+    }
+    if (!board && !saved.revision) {
+      const legacy = readLocalBoard(window.localStorage);
+      board = legacy.board;
+      if (legacy.recovered) warning = 'Some saved board data could not be recovered.';
+      if (board) {
+        const token = newToken();
+        try {
+          const migrated = await storage.writeDocument(board, token, true);
+          if (!migrated) board = (await storage.read()).board;
+        } catch {
+          pendingSave = { kind: 'document', token };
+          saveError = true;
+        }
+      }
+    }
+  } catch {
+    warning = 'The saved board could not be loaded from browser storage.';
+    // Keep the original legacy save available if IndexedDB is blocked.
+    try { board ??= readLocalBoard(window.localStorage).board; } catch { /* storage is unavailable */ }
+    if (recovery?.job.kind === 'document') {
+      board = readPersistedBoard(recovery.job.board).board ?? board;
+      pendingSave = { kind: 'document', token: recovery.job.token };
+      saveError = true;
+    }
+  }
+  if (board) {
+    const page = board.pages.find((item) => item.id === board.activePageId) ?? board.pages[0];
+    hasSavedBoard = true;
+    useBoardStore.setState({
+      ...board,
+      camera: page.camera,
+      elements: page.elements,
+      pageBackground: page.background,
+      history: [page.elements],
+      historyIdx: 0,
+    });
+  }
+  useBoardStore.setState({ loadWarning: warning, saveError });
+}

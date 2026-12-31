@@ -1,0 +1,95 @@
+import { makeEl } from '../data/templates';
+import type { CanvasElement } from '../types/canvas';
+import { applyAutoLayout, getDescendantIds } from './autoLayout';
+import { syncBoundConnectors } from './geometry';
+
+export function cloneElements(elements: CanvasElement[]): CanvasElement[] {
+  return elements.map((el) => ({
+    ...el,
+    points: el.points?.map((point) => ({ ...point })),
+  }));
+}
+
+export function detachFromFrame(el: CanvasElement) {
+  delete el.parentFrameId;
+  delete el.layoutPosition;
+  delete el.alignSelf;
+  delete el.flexGrow;
+}
+
+export function deleteElements(elements: CanvasElement[], ids: Set<string>): CanvasElement[] {
+  const removed = new Set(elements.filter((el) => ids.has(el.id) && !el.locked).map((el) => el.id));
+  if (removed.size === 0) return elements;
+  const remaining = cloneElements(elements.filter((el) => !removed.has(el.id)));
+  for (const el of remaining) {
+    if (el.parentFrameId && removed.has(el.parentFrameId)) detachFromFrame(el);
+  }
+  applyAutoLayout(remaining);
+  return remaining;
+}
+
+export function duplicateElements(elements: CanvasElement[], offset = 24): CanvasElement[] {
+  const copies = elements.map((el) => ({
+    ...el,
+    id: makeEl(el.type, {}).id,
+    x: el.x + offset,
+    y: el.y + offset,
+    x2: el.x2 === undefined ? undefined : el.x2 + offset,
+    y2: el.y2 === undefined ? undefined : el.y2 + offset,
+    points: el.points?.map(({ x, y }) => ({ x: x + offset, y: y + offset })),
+  }));
+  const idMap = new Map(elements.map((el, index) => [el.id, copies[index].id]));
+  const groupMap = new Map<string, string>();
+  for (const copy of copies) {
+    if (copy.groupId) {
+      const id = groupMap.get(copy.groupId) ?? `group_${copy.id}`;
+      groupMap.set(copy.groupId, id);
+      copy.groupId = id;
+    }
+    if (copy.parentFrameId) {
+      const parentId = idMap.get(copy.parentFrameId);
+      if (parentId) copy.parentFrameId = parentId;
+      else detachFromFrame(copy);
+    }
+    for (const key of ['startBind', 'endBind'] as const) {
+      const binding = copy[key];
+      const targetId = binding && idMap.get(binding.id);
+      copy[key] = binding && targetId ? { ...binding, id: targetId } : undefined;
+    }
+  }
+  syncBoundConnectors(copies);
+  return copies;
+}
+
+export function nudgeElements(elements: CanvasElement[], ids: string[], dx: number, dy: number): CanvasElement[] {
+  const byId = new Map(elements.map((el) => [el.id, el]));
+  const movable = new Set<string>();
+  for (const id of ids) {
+    const el = byId.get(id);
+    if (!el || el.locked || el.hidden) continue;
+    const parent = el.parentFrameId && byId.get(el.parentFrameId);
+    if (parent && parent.autoLayout?.enabled && el.layoutPosition !== 'absolute') continue;
+    movable.add(id);
+    if (el.type === 'frame') {
+      for (const childId of getDescendantIds(elements, id)) {
+        const child = byId.get(childId);
+        if (child && !child.locked && !child.hidden) movable.add(childId);
+      }
+    }
+  }
+  if (!movable.size) return elements;
+  const next = cloneElements(elements);
+  for (const el of next) {
+    if (!movable.has(el.id)) continue;
+    el.x += dx;
+    el.y += dy;
+    if (el.x2 !== undefined) el.x2 += dx;
+    if (el.y2 !== undefined) el.y2 += dy;
+    for (const point of el.points ?? []) {
+      point.x += dx;
+      point.y += dy;
+    }
+  }
+  syncBoundConnectors(next);
+  return next;
+}

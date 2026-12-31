@@ -1,0 +1,225 @@
+import { makeEl } from '../data/templates';
+import {
+  HAND_FONTS,
+  type BoardPage, type CanvasElement, type GridMode, type HandFontId, type ThemeMode,
+} from '../types/canvas';
+import { DEFAULT_AUTO_LAYOUT } from '../utils/autoLayout';
+import { detachFromFrame } from '../utils/boardElements';
+import { syncBoundConnectors } from '../utils/geometry';
+
+export interface PersistedBoard {
+  title: string;
+  theme: ThemeMode;
+  canvasFont: HandFontId;
+  gridMode: GridMode;
+  snapToGrid: boolean;
+  sketchMode: boolean;
+  pages: BoardPage[];
+  activePageId: string;
+}
+
+const record = (value: unknown): Record<string, unknown> | undefined =>
+  value && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+
+const num = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value);
+const text = (value: unknown): value is string => typeof value === 'string';
+const option = <T>(value: unknown, choices: readonly T[]): T | undefined =>
+  choices.find((choice) => choice === value);
+
+function sanitizeElement(value: unknown): CanvasElement | undefined {
+  const raw = record(value);
+  if (!raw || !text(raw.id) || !raw.id || !text(raw.type) || !raw.type ||
+      !num(raw.x) || !num(raw.y) || !num(raw.w) || !num(raw.h)) return;
+
+  const el = makeEl(raw.type, { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h });
+  for (const key of ['stroke', 'fill', 'text', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId'] as const) {
+    const value = raw[key];
+    if (text(value)) el[key] = value;
+  }
+  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize'] as const) {
+    const value = raw[key];
+    if (num(value)) el[key] = value;
+  }
+  for (const key of ['locked', 'hidden', 'containerOnly'] as const) {
+    if (typeof raw[key] === 'boolean') el[key] = raw[key];
+  }
+  el.strokeStyle = option(raw.strokeStyle, ['solid', 'dashed', 'dotted']);
+  el.arrowHead = option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
+  el.connectorStyle = option(raw.connectorStyle, ['straight', 'curved', 'elbow']);
+  el.layoutPosition = option(raw.layoutPosition === 'auto' ? 'flow' : raw.layoutPosition, ['flow', 'absolute']);
+  el.alignSelf = option(raw.alignSelf, ['auto', 'start', 'center', 'end', 'stretch']);
+  el.flexGrow = option(raw.flexGrow, [0, 1]);
+
+  if (Array.isArray(raw.points)) {
+    el.points = raw.points.flatMap((value: unknown) => {
+      const point = record(value);
+      return point && num(point.x) && num(point.y) ? [{ x: point.x, y: point.y }] : [];
+    });
+  }
+  for (const key of ['startBind', 'endBind'] as const) {
+    const binding = record(raw[key]);
+    const anchor = option(binding?.anchor, ['top', 'right', 'bottom', 'left'] as const);
+    if (binding && text(binding.id) && anchor) el[key] = { id: binding.id, anchor };
+  }
+
+  if (el.type === 'path') {
+    const vector = record(raw.vector);
+    const bounds = record(vector?.bounds);
+    if (!vector || !text(vector.path) || !bounds || !num(bounds.x) || !num(bounds.y) ||
+        !num(bounds.w) || !num(bounds.h) || bounds.w <= 0 || bounds.h <= 0) return;
+    const shadow = record(vector.shadow);
+    el.vector = {
+      path: vector.path,
+      bounds: { x: bounds.x, y: bounds.y, w: bounds.w, h: bounds.h },
+      dash: Array.isArray(vector.dash) ? vector.dash.filter((value) => num(value) && value >= 0) : [],
+      lineCap: option(vector.lineCap, ['butt', 'round', 'square']) ?? 'butt',
+      lineJoin: option(vector.lineJoin, ['miter', 'round', 'bevel']) ?? 'miter',
+      shadow: shadow && text(shadow.color) && num(shadow.blur) && num(shadow.offsetY)
+        ? { color: shadow.color, blur: Math.max(0, shadow.blur), offsetY: shadow.offsetY }
+        : undefined,
+    };
+  }
+  const placement = record(raw.textPlacement);
+  if (el.type === 'text' && placement && num(placement.offsetX) && num(placement.offsetY)) {
+    el.textPlacement = {
+      offsetX: placement.offsetX,
+      offsetY: placement.offsetY,
+      align: option(placement.align, ['left', 'center', 'right']) ?? 'left',
+      weight: option(placement.weight, ['400', '500', '600', '700', 'bold', 'bolder', 'lighter']) ?? '400',
+      maxWidth: num(placement.maxWidth) && placement.maxWidth > 0 ? placement.maxWidth : undefined,
+    };
+  }
+
+  const layout = record(raw.autoLayout);
+  if (layout && el.type === 'frame') {
+    el.autoLayout = {
+      enabled: layout.enabled === true,
+      direction: option(layout.direction, ['vertical', 'horizontal', 'wrap']) ?? DEFAULT_AUTO_LAYOUT.direction,
+      gap: num(layout.gap) ? Math.max(0, layout.gap) : DEFAULT_AUTO_LAYOUT.gap,
+      padding: num(layout.padding) ? Math.max(0, layout.padding) : DEFAULT_AUTO_LAYOUT.padding,
+      justify: option(layout.justify, ['start', 'center', 'end', 'space-between']) ?? DEFAULT_AUTO_LAYOUT.justify,
+      align: option(layout.align, ['start', 'center', 'end', 'stretch']) ?? DEFAULT_AUTO_LAYOUT.align,
+      sizing: option(layout.sizing, ['fixed', 'hug']) ?? DEFAULT_AUTO_LAYOUT.sizing,
+    };
+  }
+  return el;
+}
+
+export function readPersistedBoard(value: unknown): { board: PersistedBoard | null; recovered: boolean } {
+  const raw = record(value);
+  if (!raw) return { board: null, recovered: true };
+  // Older single-page saves contain elements at the top level.
+  const source = Array.isArray(raw.pages) ? raw.pages : Array.isArray(raw.elements)
+    ? [{ id: 'page_1', name: 'Page 1', elements: raw.elements, camera: raw.camera }]
+    : [];
+  const pageIds = new Set<string>();
+  let recovered = false;
+  const pages: BoardPage[] = [];
+  for (const item of source) {
+    const page = record(item);
+    if (!page) {
+      recovered = true;
+      continue;
+    }
+    let id = text(page.id) && page.id ? page.id : `restored_${pages.length + 1}`;
+    if (pageIds.has(id)) recovered = true;
+    while (pageIds.has(id)) id += '_';
+    pageIds.add(id);
+
+    const elements: CanvasElement[] = [];
+    const byId = new Map<string, CanvasElement>();
+    const pageElements = Array.isArray(page.elements) ? page.elements : [];
+    recovered ||= !Array.isArray(page.elements);
+    for (const value of pageElements) {
+      const el = sanitizeElement(value);
+      if (!el || byId.has(el.id)) {
+        recovered = true;
+        continue;
+      }
+      byId.set(el.id, el);
+      elements.push(el);
+    }
+    for (const el of elements) {
+      if (!el.parentFrameId) continue;
+      const visited = new Set([el.id]);
+      let parentId: string | undefined = el.parentFrameId;
+      while (parentId) {
+        const parent = byId.get(parentId);
+        if (parent?.type !== 'frame' || visited.has(parentId)) {
+          detachFromFrame(el);
+          recovered = true;
+          break;
+        }
+        visited.add(parentId);
+        parentId = parent.parentFrameId;
+      }
+    }
+    syncBoundConnectors(elements);
+    const camera = record(page.camera);
+    const background = text(page.background) && /^#[0-9a-f]{3,8}$/i.test(page.background)
+      ? page.background
+      : undefined;
+    pages.push({
+      id,
+      name: text(page.name) ? page.name : `Page ${pages.length + 1}`,
+      elements,
+      camera: {
+        x: num(camera?.x) ? camera.x : 0,
+        y: num(camera?.y) ? camera.y : 0,
+        zoom: num(camera?.zoom) && camera.zoom > 0 ? Math.min(4, Math.max(0.15, camera.zoom)) : 1,
+      },
+      ...(background ? { background } : {}),
+    });
+  }
+  if (!pages.length) return { board: null, recovered: true };
+  return {
+    recovered,
+    board: {
+      title: text(raw.title) ? raw.title : 'Mobile App Pro',
+      theme: option(raw.theme, ['light', 'dark']) ?? 'light',
+      canvasFont: option<HandFontId>(raw.canvasFont, HAND_FONTS.map((font) => font.id)) ?? 'patrick',
+      gridMode: option<GridMode>(raw.gridMode, ['dots', 'lines', 'cross', 'none']) ?? 'dots',
+      snapToGrid: raw.snapToGrid === true,
+      sketchMode: raw.sketchMode === true,
+      pages,
+      activePageId: pages.find((page) => page.id === raw.activePageId)?.id ?? pages[0].id,
+    },
+  };
+}
+
+const BACKUP_FORMAT = 'wireboard-pro';
+
+export function writeBoardBackup(board: PersistedBoard): string {
+  return JSON.stringify({ format: BACKUP_FORMAT, version: 1, board }, null, 2);
+}
+
+export function readBoardBackup(source: string): PersistedBoard {
+  let value: unknown;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    throw new Error('This file is not valid JSON.');
+  }
+  const raw = record(value);
+  if (!raw) throw new Error('This file does not contain a WireBoard Pro board.');
+  const versioned = 'format' in raw || 'version' in raw;
+  if (versioned && (raw.format !== BACKUP_FORMAT || raw.version !== 1)) {
+    throw new Error('This WireBoard Pro backup format or version is unsupported.');
+  }
+  const data = versioned ? raw.board : raw;
+  const document = record(data);
+  if (versioned && (!Array.isArray(document?.pages) ||
+      !document.pages.some((page: unknown) => record(page)?.id === document.activePageId))) {
+    throw new Error('The backup is missing its active page.');
+  }
+  const { board, recovered } = readPersistedBoard(data);
+  if (!board || recovered) throw new Error('The backup contains missing or invalid board data.');
+  if (board.pages.some((page) => page.elements.some((el) => el.imageSrc && !isEmbeddedImage(el.imageSrc)))) {
+    throw new Error('The backup contains an image that is not embedded.');
+  }
+  return board;
+}
+
+export function isEmbeddedImage(source: string): boolean {
+  return /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(source);
+}
