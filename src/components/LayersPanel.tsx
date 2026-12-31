@@ -13,7 +13,9 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasElement } from '../types/canvas';
 import { useBoardStore } from '../store/useBoardStore';
-import { isEditableText } from '../utils/geometry';
+import { applyAutoLayout, getDescendantIds } from '../utils/autoLayout';
+import { cloneLayoutDraft, detachFromFrame } from '../utils/boardElements';
+import { isEditableText, syncBoundConnectors } from '../utils/geometry';
 import type { CanvasStageHandle } from './CanvasStage';
 import { AriaButton } from './EditorUI';
 
@@ -76,6 +78,15 @@ interface LayerRowProps {
   register: (id: string, button: HTMLButtonElement | null) => void;
   onFocus: (id: string) => void;
   onToggleCollapse: (id: string) => void;
+  renaming: boolean;
+  dragOver: boolean;
+  onStartRename: (id: string) => void;
+  onCommitRename: (id: string, value: string) => void;
+  onCancelRename: () => void;
+  onDragStartRow: (id: string) => void;
+  onDragOverRow: (id: string) => void;
+  onDropRow: (targetId: string) => void;
+  onDragEndRow: () => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, element: CanvasElement, index: number) => void;
   onDelete: (id: string, index: number) => void;
 }
@@ -88,10 +99,14 @@ function selectLayer(id: string, toggle: boolean) {
 }
 
 const LayerRow = memo(function LayerRow({
-  row, index, count, selected, current, activePill, hoverItem, label, register, onFocus, onToggleCollapse, onKeyDown, onDelete,
+  row, index, count, selected, current, activePill, hoverItem, label, register, onFocus, onToggleCollapse,
+  renaming, dragOver, onStartRename, onCommitRename, onCancelRename,
+  onDragStartRow, onDragOverRow, onDropRow, onDragEndRow, onKeyDown, onDelete,
 }: LayerRowProps) {
   const { element, depth, hasChildren, collapsed } = row;
   const { id, hidden, locked, parentFrameId, autoLayout } = element;
+  const displayTitle = element.text?.split('\n').find((line) => line.trim()) || label;
+  const [draftName, setDraftName] = useState(displayTitle);
   const state = [hidden && 'hidden', locked && 'locked', autoLayout?.enabled && 'Auto Layout', parentFrameId && 'in frame'].filter(Boolean).join(', ');
   const update = (patch: Pick<CanvasElement, 'hidden' | 'locked'>) => {
     const { elements, setElements } = useBoardStore.getState();
@@ -103,8 +118,27 @@ const LayerRow = memo(function LayerRow({
     <li
       aria-posinset={index + 1}
       aria-setsize={count}
+      draggable={!locked && !renaming}
+      onDragStart={(e) => {
+        e.dataTransfer.setData('application/x-wireboard-layer', id);
+        e.dataTransfer.effectAllowed = 'move';
+        onDragStartRow(id);
+      }}
+      onDragOver={(e) => {
+        if (!e.dataTransfer.types.includes('application/x-wireboard-layer')) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        onDragOverRow(id);
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        onDropRow(id);
+      }}
+      onDragEnd={onDragEndRow}
       style={{ top: index * ROW_HEIGHT + 6, height: ROW_HEIGHT, paddingLeft: indentPx ? `${indentPx + 4}px` : undefined }}
-      className={`absolute inset-x-1.5 flex items-center rounded-lg pr-1 text-[11px] ${selected ? activePill : hoverItem}`}
+      className={`absolute inset-x-1.5 flex items-center rounded-lg pr-1 text-[11px] ${selected ? activePill : hoverItem} ${
+        dragOver ? 'ring-2 ring-[#6965db]' : ''
+      }`}
     >
       {hasChildren && (
         <button
@@ -120,20 +154,49 @@ const LayerRow = memo(function LayerRow({
           {collapsed ? <IconChevronRight size={13} stroke={2} /> : <IconChevronDown size={13} stroke={2} />}
         </button>
       )}
-      <button
-        ref={rowRef}
-        type="button"
-        tabIndex={current ? 0 : -1}
-        aria-pressed={selected}
-        aria-label={state ? `${label}, ${state}` : label}
-        onFocus={() => onFocus(id)}
-        onClick={(event) => selectLayer(id, event.shiftKey)}
-        onKeyDown={(event) => onKeyDown(event, element, index)}
-        className="flex min-h-8 min-w-0 flex-1 items-center gap-1 truncate rounded px-2 text-left font-medium focus-visible:outline-2 focus-visible:outline-[#6965db]"
-      >
-        {depth > 0 && <IconCornerDownRight size={13} stroke={2} className="shrink-0 opacity-60" aria-hidden="true" />}
-        <span className="truncate">{element.text?.split('\n').find((line) => line.trim()) || label}</span>
-      </button>
+      {renaming ? (
+        <input
+          type="text"
+          aria-label={`Rename ${label}`}
+          autoFocus
+          value={draftName}
+          onChange={(e) => setDraftName(e.target.value)}
+          onBlur={() => onCommitRename(id, draftName)}
+          onKeyDown={(e) => {
+            e.stopPropagation();
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              onCommitRename(id, draftName);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              onCancelRename();
+            }
+          }}
+          className="mx-1 h-7 min-w-0 flex-1 rounded-md border border-[#6965db] bg-white px-1.5 text-[11px] font-medium text-slate-900 outline-none"
+        />
+      ) : (
+        <button
+          ref={rowRef}
+          type="button"
+          tabIndex={current ? 0 : -1}
+          aria-pressed={selected}
+          aria-label={state ? `${label}, ${state}` : label}
+          onFocus={() => onFocus(id)}
+          onClick={(event) => selectLayer(id, event.shiftKey)}
+          onDoubleClick={(event) => {
+            event.stopPropagation();
+            if (locked) return;
+            setDraftName(element.text?.split('\n').find((line) => line.trim()) || '');
+            onStartRename(id);
+          }}
+          onKeyDown={(event) => onKeyDown(event, element, index)}
+          title="Double-click to rename · Drag to reorder"
+          className="flex min-h-8 min-w-0 flex-1 items-center gap-1 truncate rounded px-2 text-left font-medium focus-visible:outline-2 focus-visible:outline-[#6965db]"
+        >
+          {depth > 0 && <IconCornerDownRight size={13} stroke={2} className="shrink-0 opacity-60" aria-hidden="true" />}
+          <span className="truncate">{displayTitle}</span>
+        </button>
+      )}
       <button
         type="button"
         tabIndex={current ? 0 : -1}
@@ -196,6 +259,9 @@ export const LayersPanel = memo(function LayersPanel({
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(360);
   const [focusRequest, setFocusRequest] = useState<{ id: string | null } | null>(null);
+  const [renamingId, setRenamingId] = useState<string | null>(null);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [dragOverId, setDragOverId] = useState<string | null>(null);
 
   const rows = useMemo(() => buildLayerTree(elements, collapsedIds), [elements, collapsedIds]);
   const totalElements = elements.length;
@@ -269,6 +335,58 @@ export const LayersPanel = memo(function LayersPanel({
     if (removeElements(new Set([id]))) requestFocus(next?.id ?? null);
   }, [removeElements, requestFocus, rows]);
 
+  const onStartRename = useCallback((id: string) => setRenamingId(id), []);
+  const onCancelRename = useCallback(() => setRenamingId(null), []);
+  const onCommitRename = useCallback((id: string, value: string) => {
+    setRenamingId(null);
+    const trimmed = value.trim();
+    const { elements: cur, setElements } = useBoardStore.getState();
+    const existing = cur.find((el) => el.id === id);
+    if (!existing || existing.locked) return;
+    if (trimmed === (existing.text ?? '')) return;
+    setElements(cur.map((el) => (el.id === id ? { ...el, text: trimmed } : el)), true);
+  }, []);
+
+  const onDragStartRow = useCallback((id: string) => setDragId(id), []);
+  const onDragOverRow = useCallback((id: string) => setDragOverId((prev) => (prev === id ? prev : id)), []);
+  const onDragEndRow = useCallback(() => {
+    setDragId(null);
+    setDragOverId(null);
+  }, []);
+
+  const onDropRow = useCallback((targetId: string) => {
+    const sourceId = dragId;
+    setDragId(null);
+    setDragOverId(null);
+    if (!sourceId || sourceId === targetId) return;
+    const { elements: cur, setElements } = useBoardStore.getState();
+    const source = cur.find((el) => el.id === sourceId);
+    const target = cur.find((el) => el.id === targetId);
+    if (!source || !target || source.locked) return;
+    if (source.type === 'frame') {
+      const desc = new Set(getDescendantIds(cur, source.id));
+      if (desc.has(target.id)) return;
+    }
+    const draft = cloneLayoutDraft(cur, new Set([sourceId]));
+    const moved = draft.find((el) => el.id === sourceId);
+    const dest = draft.find((el) => el.id === targetId);
+    if (!moved || !dest) return;
+    if (dest.type === 'frame') {
+      moved.parentFrameId = dest.id;
+    } else if (dest.parentFrameId) {
+      moved.parentFrameId = dest.parentFrameId;
+    } else {
+      detachFromFrame(moved);
+    }
+    const withoutMoved = draft.filter((el) => el.id !== sourceId);
+    const destIdx = withoutMoved.findIndex((el) => el.id === targetId);
+    const insertAt = destIdx === -1 ? withoutMoved.length : destIdx + 1;
+    withoutMoved.splice(insertAt, 0, moved);
+    applyAutoLayout(withoutMoved);
+    syncBoundConnectors(withoutMoved);
+    setElements(withoutMoved, true);
+  }, [dragId]);
+
   const focusedIndex = focusedId === null ? -1 : rows.findIndex((row) => row.element.id === focusedId);
   const tabIndex = focusedIndex < 0 ? 0 : focusedIndex;
   const contentHeight = count * ROW_HEIGHT + 12;
@@ -316,6 +434,15 @@ export const LayersPanel = memo(function LayersPanel({
               <LayerRow key={row.element.id} row={row} index={index} count={count}
                 selected={selected.has(row.element.id)} current={index === tabIndex} activePill={activePill} hoverItem={hoverItem}
                 label={elementLabel(row.element)} register={register} onFocus={setFocusedId}
+                renaming={renamingId === row.element.id}
+                dragOver={dragOverId === row.element.id && dragId !== row.element.id}
+                onStartRename={onStartRename}
+                onCommitRename={onCommitRename}
+                onCancelRename={onCancelRename}
+                onDragStartRow={onDragStartRow}
+                onDragOverRow={onDragOverRow}
+                onDropRow={onDropRow}
+                onDragEndRow={onDragEndRow}
                 onToggleCollapse={onToggleCollapse} onKeyDown={onKeyDown} onDelete={onDelete} />
             );
           })}

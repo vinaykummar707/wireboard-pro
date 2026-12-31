@@ -1581,6 +1581,55 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         onPointerUp={(event) => onPointerUp(event)}
         onPointerCancel={onInterruptedPointer}
         onLostPointerCapture={onInterruptedPointer}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('application/x-wireboard-wf')) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={async (e) => {
+          const defId = e.dataTransfer.getData('application/x-wireboard-wf');
+          if (!defId) return;
+          e.preventDefault();
+          const dropX = e.clientX;
+          const dropY = e.clientY;
+          const pageId = useBoardStore.getState().activePageId;
+          try {
+            const def = (await import('../data/wireframes')).WIREFRAMES.find((entry) => entry.id === defId);
+            const current = useBoardStore.getState();
+            if (!def || current.activePageId !== pageId) return;
+            const w = screenToWorld(dropX, dropY, camRef.current);
+            const ex = snapVal(Math.round(w.x - def.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - def.h / 2), current.snapToGrid);
+            const element = makeEl(def.id, {
+              x: ex,
+              y: ey,
+              w: def.w,
+              h: def.h,
+              fill: def.defaultFill || '#ffffff',
+              text: def.text,
+            });
+            // If dropped inside an unlocked Frame, adopt into that Frame
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            if (targetFrame?.autoLayout?.enabled) {
+              const draft = cloneLayoutDraft(next, new Set([element.id]));
+              applyAutoLayout(draft);
+              current.setElements(draft, true);
+            } else {
+              current.setElements(next, true);
+            }
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+          } catch {
+            // Ignore failed dynamic import
+          }
+        }}
         onDoubleClick={(e) => {
           const w = screenToWorld(e.clientX, e.clientY, camRef.current);
           const hit = [...elsRef.current].reverse().find((el) => hitTestElement(el, w.x, w.y, camRef.current.zoom));

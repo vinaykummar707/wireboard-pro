@@ -5,7 +5,10 @@ import {
   IconCommand,
   IconDots,
   IconDownload,
+  IconChevronDown,
+  IconChevronUp,
   IconFileCode,
+  IconFileText,
   IconKeyboard,
   IconGridDots,
   IconMap2,
@@ -40,7 +43,8 @@ import { readBoardBackup, writeBoardBackup, type PersistedBoard } from './store/
 import { WIREFRAME_NAMES } from './data/wireframeNames';
 import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
-import { screenToWorld } from './utils/geometry';
+import { getDescendantIds } from './utils/autoLayout';
+import { getBounds, screenToWorld } from './utils/geometry';
 import { deleteElements } from './utils/boardElements';
 import { AriaButton, AriaModal, AriaPopover, AriaSearch, AriaToggle, AriaToolbar } from './components/EditorUI';
 import {
@@ -158,6 +162,12 @@ export default function App() {
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findIdx, setFindIdx] = useState(0);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const selectedCount = useBoardStore((state) => state.selectedIds.length);
+  const pageCount = useBoardStore((state) => state.pages.length);
   const [bgHexDraft, setBgHexDraft] = useState('');
 
   const fitContent = useCallback(() => stageRef.current?.fitContent(), []);
@@ -339,6 +349,16 @@ export default function App() {
         setCmdQuery('');
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+        e.preventDefault();
+        setFindOpen(true);
+        setFindIdx(0);
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        });
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));
@@ -373,6 +393,7 @@ export default function App() {
       if (e.key === 'Escape') {
         stageRef.current?.cancelPointer();
         setCmdOpen(false);
+        setFindOpen(false);
         setDrawerOpen(false);
         st.setSelectedIds([]);
         return;
@@ -460,13 +481,30 @@ export default function App() {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  const exportPage = async (format: 'svg' | 'png') => {
+  const getExportElements = (current: ReturnType<typeof useBoardStore.getState>, selectionOnly: boolean) => {
+    if (!selectionOnly || current.selectedIds.length === 0) return current.elements;
+    const include = new Set(current.selectedIds);
+    for (const id of current.selectedIds) {
+      const el = current.elements.find((item) => item.id === id);
+      if (el?.type === 'frame') {
+        for (const descId of getDescendantIds(current.elements, el.id)) include.add(descId);
+      }
+    }
+    return current.elements.filter((el) => include.has(el.id));
+  };
+
+  const exportPage = async (format: 'svg' | 'png', selectionOnly = false) => {
     const opened = backupReadRef.current;
     const current = useBoardStore.getState();
     setBackupError(null);
     try {
       await document.fonts.ready;
       if (backupReadRef.current !== opened) return;
+      const targetEls = getExportElements(current, selectionOnly);
+      if (targetEls.length === 0) {
+        setBackupError('Nothing selected to export.');
+        return;
+      }
       const options = {
         theme: current.theme,
         sketchMode: current.sketchMode,
@@ -476,18 +514,45 @@ export default function App() {
       let blob: Blob;
       if (format === 'svg') {
         const { exportElementsToSvg } = await import('./utils/exportSvg');
-        blob = new Blob([exportElementsToSvg(current.elements, options)], { type: 'image/svg+xml' });
+        blob = new Blob([exportElementsToSvg(targetEls, options)], { type: 'image/svg+xml' });
       } else {
         const { exportElementsToPng } = await import('./utils/exportPng');
-        blob = await exportElementsToPng(current.elements, options);
+        blob = await exportElementsToPng(targetEls, options);
       }
       if (backupReadRef.current !== opened) return;
-      download(blob, `wireboard-pro.${format}`);
+      download(blob, selectionOnly ? `wireboard-selection.${format}` : `wireboard-pro.${format}`);
       closeExport();
-      notify(format === 'svg' ? 'Exported Vector SVG' : 'Exported 2× PNG');
+      notify(selectionOnly
+        ? (format === 'svg' ? 'Exported Selection SVG' : 'Exported Selection PNG')
+        : (format === 'svg' ? 'Exported Vector SVG' : 'Exported 2× PNG'));
     } catch (error) {
       if (backupReadRef.current === opened) {
         setBackupError(error instanceof Error ? error.message : `The ${format.toUpperCase()} could not be exported.`);
+      }
+    }
+  };
+
+  const exportAllPagesPdf = async () => {
+    const opened = backupReadRef.current;
+    const current = useBoardStore.getState();
+    setBackupError(null);
+    try {
+      await document.fonts.ready;
+      if (backupReadRef.current !== opened) return;
+      const doc = getBoardDocument(current);
+      const { exportPagesToPdf } = await import('./utils/exportPdf');
+      const blob = await exportPagesToPdf(doc.pages, {
+        theme: current.theme,
+        sketchMode: current.sketchMode,
+        font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
+      });
+      if (backupReadRef.current !== opened) return;
+      download(blob, 'wireboard-pro.pdf');
+      closeExport();
+      notify(`Exported ${doc.pages.length}-page PDF`);
+    } catch (error) {
+      if (backupReadRef.current === opened) {
+        setBackupError(error instanceof Error ? error.message : 'The PDF could not be exported.');
       }
     }
   };
@@ -883,6 +948,27 @@ export default function App() {
                 <IconClipboard size={15} stroke={2} aria-hidden="true" />
                 <span>Copy PNG to Clipboard</span>
               </AriaButton>
+              <AriaButton
+                onPress={() => void exportAllPagesPdf()}
+                aria-label="Download All Pages as PDF"
+                className={`min-h-9 w-full gap-2 rounded-lg border border-current/20 px-3 text-xs font-semibold ${hoverItem}`}
+              >
+                <IconFileText size={15} stroke={2} aria-hidden="true" />
+                <span>Download All Pages PDF ({pageCount})</span>
+              </AriaButton>
+              {selectedCount > 0 && (
+                <div className="space-y-1.5 border-t border-current/15 pt-2.5" role="group" aria-label="Export selected elements">
+                  <h3 className="px-1 text-xs font-semibold opacity-75">Export selection ({selectedCount})</h3>
+                  <div className="grid grid-cols-2 gap-2">
+                    <AriaButton onPress={() => void exportPage('svg', true)} aria-label="Export Selection as SVG" className={`min-h-9 rounded-lg border border-current/20 px-2 text-xs font-semibold ${hoverItem}`}>
+                      Selection SVG
+                    </AriaButton>
+                    <AriaButton onPress={() => void exportPage('png', true)} aria-label="Export Selection as PNG" className={`min-h-9 rounded-lg border border-current/20 px-2 text-xs font-semibold ${hoverItem}`}>
+                      Selection PNG
+                    </AriaButton>
+                  </div>
+                </div>
+              )}
               <div className="space-y-1.5 border-t border-current/15 pt-2.5" role="group" aria-label="Board backup and restore">
                 <h3 className="px-1 text-xs font-semibold opacity-75">Board backup and restore</h3>
                 <AriaButton
@@ -964,6 +1050,7 @@ export default function App() {
         {(() => {
           const q = cmdQuery.trim().toLowerCase();
           const actions: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [
+            { id: 'act-find', group: 'View', shortcut: 'Ctrl+F', label: 'Find on Canvas', run: () => { setFindOpen(true); requestAnimationFrame(() => findInputRef.current?.focus()); } },
             { id: 'act-shortcuts', group: 'Help', shortcut: '?', label: 'Keyboard Shortcuts', run: () => setShortcutsOpen(true) },
             { id: 'act-library', group: 'View', shortcut: 'W', label: drawerOpen ? 'Close Wireframe Library' : 'Open Wireframe Library', run: () => { setLayersOpen(false); setDrawerOpen((v) => !v); } },
             { id: 'act-theme', group: 'Theme', label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode', run: () => store.setTheme(isDark ? 'light' : 'dark') },
@@ -1084,7 +1171,7 @@ export default function App() {
             ['Hold to Pan / Clone Drag', 'Space / Alt+Drag'],
             ['Copy / Cut / Paste', 'Ctrl+C / X / V'],
             ['Wireframe Library', 'W'],
-            ['Command Palette', 'Ctrl+K'],
+            ['Command Palette / Find', 'Ctrl+K / F'],
             ['Select All / Undo / Redo', 'Ctrl+A / Z / ⇧Z'],
             ['Fit / Zoom / Edit Text', '0 / ± / F2'],
           ] as [string, string][]).map(([label, keys]) => (
@@ -1117,6 +1204,104 @@ export default function App() {
             : <AriaButton onPress={() => useBoardStore.setState({ loadWarning: null })} className="shrink-0 rounded px-2 py-1 font-bold">Dismiss</AriaButton>}
         </div>
       )}
+      {findOpen && (() => {
+        const q = findQuery.trim().toLowerCase();
+        const pageEls = useBoardStore.getState().elements.filter((el) => !el.hidden && !el.containerOnly);
+        const matches = q
+          ? pageEls.filter((el) => {
+              const txt = (el.text || '').toLowerCase();
+              const lbl = layerName(el).toLowerCase();
+              const pinTag = el.type === 'pin' ? `#${el.pinNumber ?? 1}` : '';
+              return txt.includes(q) || lbl.includes(q) || pinTag.includes(q);
+            })
+          : [];
+        const focusMatch = (index: number) => {
+          if (matches.length === 0) return;
+          const safe = ((index % matches.length) + matches.length) % matches.length;
+          setFindIdx(safe);
+          const target = matches[safe];
+          const b = getBounds(target);
+          useBoardStore.getState().setSelectedIds([target.id]);
+          stageRef.current?.centerOn({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+        };
+        const safeIdx = matches.length > 0 ? ((findIdx % matches.length) + matches.length) % matches.length : 0;
+        return (
+          <div
+            role="search"
+            aria-label="Find on canvas"
+            className={`fixed top-20 right-4 z-40 flex w-72 items-center gap-1.5 rounded-2xl border px-2.5 py-1.5 text-xs shadow-2xl ${island}`}
+          >
+            <IconSearch size={14} stroke={2} className="shrink-0 opacity-60" aria-hidden="true" />
+            <input
+              ref={findInputRef}
+              type="text"
+              autoFocus
+              value={findQuery}
+              placeholder="Find screen, label, or #pin..."
+              aria-label="Find on canvas"
+              onChange={(e) => {
+                const val = e.target.value;
+                setFindQuery(val);
+                setFindIdx(0);
+                const nextQ = val.trim().toLowerCase();
+                if (!nextQ) return;
+                const first = pageEls.find((el) => {
+                  const txt = (el.text || '').toLowerCase();
+                  const lbl = layerName(el).toLowerCase();
+                  const pinTag = el.type === 'pin' ? `#${el.pinNumber ?? 1}` : '';
+                  return txt.includes(nextQ) || lbl.includes(nextQ) || pinTag.includes(nextQ);
+                });
+                if (first) {
+                  const b = getBounds(first);
+                  useBoardStore.getState().setSelectedIds([first.id]);
+                  stageRef.current?.centerOn({ x: b.x + b.w / 2, y: b.y + b.h / 2 });
+                }
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  e.preventDefault();
+                  setFindOpen(false);
+                } else if (e.key === 'Enter') {
+                  e.preventDefault();
+                  focusMatch(e.shiftKey ? safeIdx - 1 : safeIdx + 1);
+                }
+              }}
+              className="min-w-0 flex-1 bg-transparent py-1 text-xs outline-none placeholder:opacity-50"
+            />
+            {q && (
+              <span className="shrink-0 font-mono text-[10px] opacity-65">
+                {matches.length > 0 ? `${safeIdx + 1}/${matches.length}` : '0/0'}
+              </span>
+            )}
+            <AriaButton
+              isDisabled={matches.length === 0}
+              onPress={() => focusMatch(safeIdx - 1)}
+              title="Previous match (Shift+Enter)"
+              aria-label="Previous match"
+              className={`h-7 w-7 shrink-0 rounded-lg ${hoverItem}`}
+            >
+              <IconChevronUp size={14} stroke={2} />
+            </AriaButton>
+            <AriaButton
+              isDisabled={matches.length === 0}
+              onPress={() => focusMatch(safeIdx + 1)}
+              title="Next match (Enter)"
+              aria-label="Next match"
+              className={`h-7 w-7 shrink-0 rounded-lg ${hoverItem}`}
+            >
+              <IconChevronDown size={14} stroke={2} />
+            </AriaButton>
+            <AriaButton
+              onPress={() => setFindOpen(false)}
+              title="Close search (Esc)"
+              aria-label="Close search"
+              className={`h-7 w-7 shrink-0 rounded-lg ${hoverItem}`}
+            >
+              <IconX size={14} stroke={2} />
+            </AriaButton>
+          </div>
+        );
+      })()}
       {toast && (
         <div role="status" aria-live="polite" className="pointer-events-none fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#1b1b1f] px-4 py-2 text-xs font-semibold text-white shadow-lg">{toast}</div>
       )}

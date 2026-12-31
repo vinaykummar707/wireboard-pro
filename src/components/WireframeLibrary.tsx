@@ -2,8 +2,11 @@ import {
   IconArrowUpRight,
   IconLayoutGrid,
   IconPin,
+  IconClock,
   IconSearch,
   IconSparkles,
+  IconStar,
+  IconStarFilled,
   IconX,
 } from '@tabler/icons-react';
 import { memo, useEffect, useMemo, useRef, useState, type Ref } from 'react';
@@ -54,6 +57,38 @@ export const WireframeLibrary = memo(function WireframeLibrary({
   const [query, setQuery] = useState('');
   const [pinned, setPinned] = useState(false);
   const [wireframes, setWireframes] = useState<WireframeDef[] | null>(null);
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem('wireboard-pro-lib-recents') || '[]');
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 6) : [];
+    } catch {
+      return [];
+    }
+  });
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => {
+    try {
+      const parsed = JSON.parse(window.localStorage.getItem('wireboard-pro-lib-favs') || '[]');
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, 12) : [];
+    } catch {
+      return [];
+    }
+  });
+
+  const recordRecent = (id: string) => {
+    setRecentIds((prev) => {
+      const next = [id, ...prev.filter((item) => item !== id)].slice(0, 6);
+      try { window.localStorage.setItem('wireboard-pro-lib-recents', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
+
+  const toggleFavorite = (id: string) => {
+    setFavoriteIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((item) => item !== id) : [id, ...prev].slice(0, 12);
+      try { window.localStorage.setItem('wireboard-pro-lib-favs', JSON.stringify(next)); } catch {}
+      return next;
+    });
+  };
   const [loadFailed, setLoadFailed] = useState(false);
   const listRef = useRef<HTMLDivElement>(null);
 
@@ -84,36 +119,67 @@ export const WireframeLibrary = memo(function WireframeLibrary({
     });
   }, [wireframes, filter, qNorm, activeFilter]);
 
-  const renderCard = (wf: WireframeDef) => (
-    <AriaButton
-      key={wf.id}
-      onPress={() => {
-        insertWireframe(wf.id);
-        if (!pinned) closeLibrary();
-      }}
-      title={wf.name}
-      aria-label={wf.name}
-      className="group h-auto flex-col items-stretch gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2 text-left text-[var(--wb-ink)] transition hover:border-[var(--wb-border-strong)] hover:shadow-[var(--wb-shadow-pill)]"
-    >
-      <div className={`flex h-14 w-full items-center justify-center rounded-lg bg-[var(--wb-surface-subtle)] px-2.5 py-1.5 transition group-hover:bg-[var(--wb-accent-soft)] ${isDark ? 'wb-dark-thumb' : ''}`}>
-        <svg
-          viewBox="0 0 60 44"
-          className="h-full w-full"
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="1.5"
-          dangerouslySetInnerHTML={{ __html: wf.svg }}
-          aria-hidden="true"
-        />
+  const renderCard = (wf: WireframeDef, keyPrefix = '') => {
+    const isFav = favoriteIds.includes(wf.id);
+    return (
+      <div
+        key={`${keyPrefix}${wf.id}`}
+        draggable
+        onDragStart={(e) => {
+          e.dataTransfer.setData('application/x-wireboard-wf', wf.id);
+          e.dataTransfer.effectAllowed = 'copy';
+          recordRecent(wf.id);
+        }}
+        className="group relative flex flex-col"
+      >
+        <AriaButton
+          onPress={() => {
+            recordRecent(wf.id);
+            insertWireframe(wf.id);
+            if (!pinned) closeLibrary();
+          }}
+          title={`${wf.name} — Click to insert or drag onto canvas`}
+          aria-label={wf.name}
+          className="h-auto w-full flex-col items-stretch gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2 text-left text-[var(--wb-ink)] transition hover:border-[var(--wb-border-strong)] hover:shadow-[var(--wb-shadow-pill)]"
+        >
+          <div className={`flex h-14 w-full items-center justify-center rounded-lg bg-[var(--wb-surface-subtle)] px-2.5 py-1.5 transition group-hover:bg-[var(--wb-accent-soft)] ${isDark ? 'wb-dark-thumb' : ''}`}>
+            <svg
+              viewBox="0 0 60 44"
+              className="h-full w-full"
+              fill="none"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              dangerouslySetInnerHTML={{ __html: wf.svg }}
+              aria-hidden="true"
+            />
+          </div>
+          <div className="flex items-center justify-between gap-1.5 px-0.5">
+            <span className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight">{wf.name}</span>
+            <span className="shrink-0 rounded-md bg-[var(--wb-surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--wb-ink-muted)]">
+              {wf.fidelity === 'mid' ? 'Mid-Fi' : `${wf.w}×${wf.h}`}
+            </span>
+          </div>
+        </AriaButton>
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={isFav ? `Unpin ${wf.name}` : `Pin ${wf.name} to favorites`}
+          title={isFav ? 'Remove from favorites' : 'Pin to favorites'}
+          onClick={(e) => {
+            e.stopPropagation();
+            toggleFavorite(wf.id);
+          }}
+          className={`absolute top-2.5 right-2.5 flex h-6 w-6 items-center justify-center rounded-md transition ${
+            isFav
+              ? 'text-amber-500 opacity-100'
+              : 'opacity-0 text-[var(--wb-ink-muted)] hover:text-amber-500 group-hover:opacity-100'
+          }`}
+        >
+          {isFav ? <IconStarFilled size={13} /> : <IconStar size={13} stroke={2} />}
+        </button>
       </div>
-      <div className="flex items-center justify-between gap-1.5 px-0.5">
-        <span className="min-w-0 flex-1 truncate text-[11px] font-semibold leading-tight">{wf.name}</span>
-        <span className="shrink-0 rounded-md bg-[var(--wb-surface-subtle)] px-1.5 py-0.5 font-mono text-[9px] font-semibold text-[var(--wb-ink-muted)]">
-          {wf.fidelity === 'mid' ? 'Mid-Fi' : `${wf.w}×${wf.h}`}
-        </span>
-      </div>
-    </AriaButton>
-  );
+    );
+  };
 
   const closeLibrary = () => onOpenChange(false);
 
@@ -250,6 +316,30 @@ export const WireframeLibrary = memo(function WireframeLibrary({
               </div>
             ) : filter === 'all' && !qNorm ? (
               <div className="flex flex-col gap-4">
+                {/* Pinned & Recently Used Strip */}
+                {(() => {
+                  const byId = new Map(wireframes.map((wf) => [wf.id, wf]));
+                  const favItems = favoriteIds.map((id) => byId.get(id)).filter((wf): wf is WireframeDef => Boolean(wf));
+                  const recItems = recentIds
+                    .filter((id) => !favoriteIds.includes(id))
+                    .map((id) => byId.get(id))
+                    .filter((wf): wf is WireframeDef => Boolean(wf));
+                  if (favItems.length === 0 && recItems.length === 0) return null;
+                  return (
+                    <section aria-label="Pinned and recently used" className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-[var(--wb-ink-muted)]">
+                          {favItems.length > 0 ? <IconStarFilled size={11} className="text-amber-500" aria-hidden="true" /> : <IconClock size={12} stroke={2} aria-hidden="true" />}
+                          {favItems.length > 0 && recItems.length > 0 ? 'Pinned & Recent' : favItems.length > 0 ? 'Pinned Favorites' : 'Recently Used'}
+                        </span>
+                        <span className="text-[10px] text-[var(--wb-ink-muted)]">Drag onto canvas</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {[...favItems, ...recItems].slice(0, 6).map((wf) => renderCard(wf, 'quick-'))}
+                      </div>
+                    </section>
+                  );
+                })()}
                 {/* Featured Starter Flows Strip */}
                 <section aria-label="Featured starter flows" className="flex flex-col gap-2">
                   <div className="flex items-center justify-between px-0.5">
@@ -290,7 +380,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                         <span className="font-mono text-[10px] font-semibold text-[var(--wb-ink-muted)]">{items.length}</span>
                       </div>
                       <div className="grid grid-cols-2 gap-2">
-                        {items.map(renderCard)}
+                        {items.map((wf) => renderCard(wf))}
                       </div>
                     </section>
                   );
@@ -298,7 +388,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
               </div>
             ) : (
               <div className="grid grid-cols-2 gap-2">
-                {filtered.map(renderCard)}
+                {filtered.map((wf) => renderCard(wf))}
               </div>
             )}
           </div>
