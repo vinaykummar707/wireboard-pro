@@ -2,18 +2,24 @@ import type { CanvasElement, ThemeMode } from '../types/canvas';
 import { isEmbeddedImage } from '../store/boardStorage';
 import { getBounds } from './geometry';
 import { drawElement } from './renderer';
+import { drawMidFiWireframe } from './renderMidFiWireframe';
 import { SvgDrawingContext, svgPaint, svgTag } from './svgDrawingContext';
 
-export function exportElementsToSvg(
+export interface PageExportOptions {
+  theme?: ThemeMode;
+  font?: string;
+  background?: string;
+  sketchMode?: boolean;
+}
+
+export function measureExportScene(
   elements: CanvasElement[],
-  { theme = 'light', font, background, sketchMode = false }: {
-    theme?: ThemeMode; font?: string; background?: string; sketchMode?: boolean;
-  } = {},
-): string {
+  { theme = 'light', font, sketchMode = false }: PageExportOptions,
+) {
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) throw new Error('Canvas is unavailable.');
-  const context = new SvgDrawingContext(metrics, sketchMode);
-  const visible = elements.filter((el) => !el.hidden);
+  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
+  const visible = elements.filter((el) => !el.hidden && !el.containerOnly);
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let pad = 40;
   for (const element of visible) {
@@ -54,6 +60,12 @@ export function exportElementsToSvg(
   const y = visible.length ? Math.floor(minY - pad) : 0;
   const width = visible.length ? Math.ceil(maxX + pad - x) : 400;
   const height = visible.length ? Math.ceil(maxY + pad - y) : 300;
+  return { x, y, width, height, definitions, body, metrics, namespace };
+}
+
+export function exportElementsToSvg(elements: CanvasElement[], options: PageExportOptions = {}): string {
+  const { x, y, width, height, definitions, body, metrics, namespace } = measureExportScene(elements, options);
+  const { background } = options;
   const bg = background
     ? svgTag('rect', { x, y, width, height, fill: svgPaint(metrics, background, 'transparent') })
     : '';

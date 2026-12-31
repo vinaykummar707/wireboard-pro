@@ -1,5 +1,5 @@
 import { hitVector } from './vectorPath';
-import type { AnchorSide, Bounds, Camera, CanvasElement, ConnectorBind } from '../types/canvas';
+import type { AnchorSide, Bounds, Camera, CanvasElement, ConnectorBind, Point } from '../types/canvas';
 
 export const clamp = (v: number, min: number, max: number) => Math.max(min, Math.min(max, v));
 
@@ -62,36 +62,90 @@ export function distToSegment(px: number, py: number, x1: number, y1: number, x2
   return Math.hypot(px - (x1 + t * dx), py - (y1 + t * dy));
 }
 
-export function getAnchorPoint(el: CanvasElement, anchor: AnchorSide): { x: number; y: number } {
-  const b = getBounds(el);
+function anchorOnBounds(b: Bounds, anchor: AnchorSide): Point {
   if (anchor === 'top') return { x: b.x + b.w / 2, y: b.y };
   if (anchor === 'right') return { x: b.x + b.w, y: b.y + b.h / 2 };
   if (anchor === 'bottom') return { x: b.x + b.w / 2, y: b.y + b.h };
   return { x: b.x, y: b.y + b.h / 2 };
 }
 
-export function findNearestAnchor(
-  els: CanvasElement[],
-  wx: number,
-  wy: number,
-  excludeId?: string,
-  threshold = 22
-): { bind: ConnectorBind; x: number; y: number } | null {
-  let best: { bind: ConnectorBind; x: number; y: number; d: number } | null = null;
-  const sides: AnchorSide[] = ['top', 'right', 'bottom', 'left'];
-  for (let i = els.length - 1; i >= 0; i--) {
-    const el = els[i];
-    if (el.hidden || el.id === excludeId) continue;
-    if (el.type === 'line' || el.type === 'arrow' || el.type === 'pen' || el.type === 'pen-arrow' || el.type === 'highlighter') continue;
-    for (const side of sides) {
-      const pt = getAnchorPoint(el, side);
-      const d = Math.hypot(wx - pt.x, wy - pt.y);
-      if (d <= threshold && (!best || d < best.d)) {
-        best = { bind: { id: el.id, anchor: side }, x: pt.x, y: pt.y, d };
+export function getAnchorPoint(el: CanvasElement, anchor: AnchorSide): Point {
+  return anchorOnBounds(getBounds(el), anchor);
+}
+
+const anchorSides: AnchorSide[] = ['top', 'right', 'bottom', 'left'];
+const nonAnchorTypes = new Set(['line', 'arrow', 'pen', 'pen-arrow', 'highlighter']);
+type ConnectorAnchor = Point & { bind: ConnectorBind };
+
+export function nearestConnectorAnchor(elements: CanvasElement[], point: Point, threshold: number): ConnectorAnchor | null {
+  let best: ConnectorAnchor | null = null;
+  let nearest = threshold * threshold;
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i];
+    if (element.hidden || nonAnchorTypes.has(element.type)) continue;
+    const b = getBounds(element);
+    if (point.x < b.x - threshold || point.x > b.x + b.w + threshold ||
+        point.y < b.y - threshold || point.y > b.y + b.h + threshold) continue;
+    for (const side of anchorSides) {
+      const candidate = anchorOnBounds(b, side);
+      const distance = (candidate.x - point.x) ** 2 + (candidate.y - point.y) ** 2;
+      if (distance < nearest || (distance === nearest && !best)) {
+        nearest = distance;
+        best = { ...candidate, bind: { id: element.id, anchor: side } };
       }
     }
   }
-  return best ? { bind: best.bind, x: best.x, y: best.y } : null;
+  return best;
+}
+
+export function indexConnectorAnchors(elements: CanvasElement[]) {
+  const cellSize = 128;
+  type Anchor = ConnectorAnchor & { order: number };
+  const cells = new Map<number, Map<number, Anchor[]>>();
+  let order = 0;
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i];
+    if (element.hidden || nonAnchorTypes.has(element.type)) continue;
+    const bounds = getBounds(element);
+    for (const side of anchorSides) {
+      const point = anchorOnBounds(bounds, side);
+      const column = Math.floor(point.x / cellSize);
+      const row = Math.floor(point.y / cellSize);
+      let columnCells = cells.get(column);
+      if (!columnCells) {
+        columnCells = new Map();
+        cells.set(column, columnCells);
+      }
+      const candidate = { x: point.x, y: point.y, bind: { id: element.id, anchor: side }, order: order++ };
+      const bucket = columnCells.get(row);
+      if (bucket) bucket.push(candidate);
+      else columnCells.set(row, [candidate]);
+    }
+  }
+  return (point: Point, threshold: number): ConnectorAnchor | null => {
+    const left = Math.floor((point.x - threshold) / cellSize);
+    const top = Math.floor((point.y - threshold) / cellSize);
+    const columns = Math.floor((point.x + threshold) / cellSize) - left;
+    const rows = Math.floor((point.y + threshold) / cellSize) - top;
+    let best: Anchor | null = null;
+    let nearest = threshold * threshold;
+    for (let dx = 0; dx <= columns; dx++) {
+      const columnCells = cells.get(left + dx);
+      if (!columnCells) continue;
+      for (let dy = 0; dy <= rows; dy++) {
+        const bucket = columnCells.get(top + dy);
+        if (!bucket) continue;
+        for (const candidate of bucket) {
+          const distance = (candidate.x - point.x) ** 2 + (candidate.y - point.y) ** 2;
+          if (distance < nearest || (distance === nearest && (!best || candidate.order < best.order))) {
+            best = candidate;
+            nearest = distance;
+          }
+        }
+      }
+    }
+    return best && { x: best.x, y: best.y, bind: best.bind };
+  };
 }
 
 export function syncBoundConnectors(
@@ -128,8 +182,11 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
   const pad = 9 / zoom;
   if (el.type === 'pen' || el.type === 'pen-arrow' || el.type === 'highlighter') {
     const pts = el.points || [];
+    const width = el.strokeWidth || 2;
+    const reach = pad + (el.type === 'highlighter' ? Math.max(width, 7, width * 2.25) : width);
+    if (pts.length === 1) return Math.hypot(wx - pts[0].x, wy - pts[0].y) <= reach;
     for (let i = 0; i < pts.length - 1; i++) {
-      if (distToSegment(wx, wy, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= pad + (el.strokeWidth || 2)) {
+      if (distToSegment(wx, wy, pts[i].x, pts[i].y, pts[i + 1].x, pts[i + 1].y) <= reach) {
         return true;
       }
     }
@@ -175,6 +232,14 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
     return inHeader || onLeft || onRight || onTop || onBottom;
   }
   return wx >= b.x - pad && wx <= b.x + b.w + pad && wy >= b.y - pad && wy <= b.y + b.h + pad;
+}
+
+export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: number, skipLocked = false) {
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i];
+    if ((!skipLocked || !element.locked) && hitTestElement(element, point.x, point.y, zoom)) return element;
+  }
+  return undefined;
 }
 
 export function isEditableText(el?: CanvasElement | null): boolean {

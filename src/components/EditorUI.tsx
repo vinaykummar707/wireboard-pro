@@ -3,6 +3,7 @@ import {
   Button,
   Dialog,
   DialogTrigger,
+  Heading,
   Input,
   ListBox,
   ListBoxItem,
@@ -18,8 +19,22 @@ import {
   SliderThumb,
   SliderTrack,
   ToggleButton,
+  Tooltip,
+  TooltipTrigger,
   Toolbar,
 } from 'react-aria-components';
+
+function ControlTooltip({ text, children }: { text?: string; children: React.ReactElement }) {
+  if (!text) return children;
+  return (
+    <TooltipTrigger delay={450} closeDelay={0}>
+      {children}
+      <Tooltip className="pointer-events-none z-[60] max-w-56 rounded-md bg-[#24242b] px-2.5 py-1.5 text-xs font-medium text-white shadow-md">
+        {text}
+      </Tooltip>
+    </TooltipTrigger>
+  );
+}
 
 export interface AriaBtnProps {
   onPress?: () => void;
@@ -29,6 +44,10 @@ export interface AriaBtnProps {
   className?: string;
   children?: React.ReactNode;
   buttonRef?: React.Ref<HTMLButtonElement>;
+  type?: 'button' | 'submit';
+  autoFocus?: boolean;
+  'aria-expanded'?: boolean;
+  'aria-controls'?: string;
 }
 
 export const AriaButton: React.FC<AriaBtnProps> = ({
@@ -39,16 +58,26 @@ export const AriaButton: React.FC<AriaBtnProps> = ({
   className = '',
   children,
   buttonRef,
+  type,
+  autoFocus,
+  'aria-expanded': expanded,
+  'aria-controls': controls,
 }) => (
-  <Button
-    ref={buttonRef}
-    onPress={onPress}
-    isDisabled={isDisabled}
-    aria-label={ariaLabel || title}
-    className={`inline-flex cursor-pointer items-center justify-center outline-none transition select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-35 ${className}`}
-  >
-    {children}
-  </Button>
+  <ControlTooltip text={title ?? ariaLabel}>
+    <Button
+      ref={buttonRef}
+      type={type}
+      autoFocus={autoFocus}
+      aria-expanded={expanded}
+      aria-controls={controls}
+      onPress={onPress}
+      isDisabled={isDisabled}
+      aria-label={ariaLabel || title}
+      className={`inline-flex cursor-pointer items-center justify-center outline-none motion-safe:transition-transform select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 data-[disabled]:cursor-not-allowed data-[disabled]:opacity-35 ${className}`}
+    >
+      {children}
+    </Button>
+  </ControlTooltip>
 );
 
 export interface AriaToggleProps {
@@ -72,20 +101,23 @@ export const AriaToggle: React.FC<AriaToggleProps> = ({
   buttonRef,
   children,
 }) => (
-  <ToggleButton
-    ref={buttonRef}
-    isSelected={isSelected}
-    onChange={onChange}
-    onPress={onPress}
-    aria-label={ariaLabel || title}
-    className={`inline-flex cursor-pointer items-center justify-center outline-none transition select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${className}`}
-  >
-    {children}
-  </ToggleButton>
+  <ControlTooltip text={title ?? ariaLabel}>
+    <ToggleButton
+      ref={buttonRef}
+      isSelected={isSelected}
+      onChange={onChange}
+      onPress={onPress}
+      aria-label={ariaLabel || title}
+      className={`inline-flex cursor-pointer items-center justify-center outline-none motion-safe:transition-transform select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${className}`}
+    >
+      {children}
+    </ToggleButton>
+  </ControlTooltip>
 );
 
 export interface AriaToolbarProps {
   'aria-label': string;
+  orientation?: 'horizontal' | 'vertical';
   className?: string;
   style?: React.CSSProperties;
   children?: React.ReactNode;
@@ -96,8 +128,9 @@ export const AriaToolbar: React.FC<AriaToolbarProps> = ({
   className = '',
   style,
   children,
+  orientation,
 }) => (
-  <Toolbar aria-label={ariaLabel} style={style} className={className}>
+  <Toolbar aria-label={ariaLabel} orientation={orientation} style={style} className={className}>
     {children}
   </Toolbar>
 );
@@ -196,28 +229,38 @@ export const AriaSearch: React.FC<AriaSearchProps> = ({
 
 export interface AriaModalProps {
   label?: string;
+  heading?: string;
+  role?: 'dialog' | 'alertdialog';
+  descriptionId?: string;
   isOpen: boolean;
   onClose: () => void;
   className?: string;
   children?: React.ReactNode;
 }
 
-export const AriaModal: React.FC<AriaModalProps> = ({ label, isOpen, onClose, className = '', children }) => (
+export const AriaModal: React.FC<AriaModalProps> = ({
+  label, heading, role, descriptionId, isOpen, onClose, className = '', children,
+}) => (
   <ModalOverlay
     isOpen={isOpen}
     onOpenChange={(open) => { if (!open) onClose(); }}
-    isDismissable
+    isDismissable={role !== 'alertdialog'}
     className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
   >
     <Modal className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl outline-none ${className}`}>
-      <Dialog aria-label={label} className="outline-none">{children}</Dialog>
+      <Dialog aria-label={label} role={role} aria-describedby={descriptionId} className="outline-none">
+        {heading && <Heading slot="title" level={2} className="break-words text-base font-bold">{heading}</Heading>}
+        {children}
+      </Dialog>
     </Modal>
   </ModalOverlay>
 );
 
 export interface AriaPopoverProps {
   trigger: React.ReactNode;
+  buttonRef?: React.Ref<HTMLButtonElement>;
   title?: string;
+  headingId?: string;
   'aria-label'?: string;
   isDark?: boolean;
   isOpen?: boolean;
@@ -231,7 +274,9 @@ export interface AriaPopoverProps {
 
 export const AriaPopover: React.FC<AriaPopoverProps> = ({
   trigger,
+  buttonRef,
   title,
+  headingId,
   'aria-label': ariaLabel,
   isDark,
   isOpen,
@@ -243,12 +288,15 @@ export const AriaPopover: React.FC<AriaPopoverProps> = ({
   children,
 }) => (
   <DialogTrigger isOpen={isOpen} onOpenChange={onOpenChange}>
-    <Button
-      aria-label={ariaLabel || title}
-      className={`inline-flex cursor-pointer items-center justify-center outline-none transition select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
-    >
-      {trigger}
-    </Button>
+    <ControlTooltip text={title ?? ariaLabel}>
+      <Button
+        ref={buttonRef}
+        aria-label={ariaLabel || title}
+        className={`inline-flex cursor-pointer items-center justify-center outline-none motion-safe:transition-transform select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
+      >
+        {trigger}
+      </Button>
+    </ControlTooltip>
     <Popover
       placement={placement}
       offset={offset}
@@ -259,7 +307,7 @@ export const AriaPopover: React.FC<AriaPopoverProps> = ({
           : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
       } ${popoverClassName}`}
     >
-      <Dialog aria-label={ariaLabel || title} className="outline-none">
+      <Dialog aria-label={headingId ? undefined : ariaLabel || title} aria-labelledby={headingId} className="outline-none">
         {({ close }) => (typeof children === 'function' ? children(close) : children)}
       </Dialog>
     </Popover>
@@ -304,12 +352,14 @@ export const AriaSelect: React.FC<AriaSelectProps> = ({
     }}
     className="inline-flex shrink-0"
   >
-    <Button
-      aria-label={ariaLabel || title}
-      className={`inline-flex cursor-pointer items-center justify-center outline-none transition select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
-    >
-      {trigger}
-    </Button>
+    <ControlTooltip text={title ?? ariaLabel}>
+      <Button
+        aria-label={ariaLabel || title}
+        className={`inline-flex cursor-pointer items-center justify-center outline-none motion-safe:transition-transform select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
+      >
+        {trigger}
+      </Button>
+    </ControlTooltip>
     <Popover
       placement={placement}
       offset={10}
@@ -363,7 +413,9 @@ export interface AriaMenuItem {
 export interface AriaMenuProps {
   items: AriaMenuItem[];
   onAction: (id: string) => void;
+  selectedKey?: string;
   trigger: React.ReactNode;
+  buttonRef?: React.Ref<HTMLButtonElement>;
   title?: string;
   'aria-label'?: string;
   isDark?: boolean;
@@ -374,7 +426,9 @@ export interface AriaMenuProps {
 export const AriaMenu: React.FC<AriaMenuProps> = ({
   items,
   onAction,
+  selectedKey,
   trigger,
+  buttonRef,
   title,
   'aria-label': ariaLabel,
   isDark,
@@ -382,12 +436,15 @@ export const AriaMenu: React.FC<AriaMenuProps> = ({
   placement = 'top',
 }) => (
   <MenuTrigger>
-    <Button
-      aria-label={ariaLabel || title}
-      className={`inline-flex cursor-pointer items-center justify-center outline-none transition select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
-    >
-      {trigger}
-    </Button>
+    <ControlTooltip text={title ?? ariaLabel}>
+      <Button
+        ref={buttonRef}
+        aria-label={ariaLabel || title}
+        className={`inline-flex cursor-pointer items-center justify-center outline-none motion-safe:transition-transform select-none data-[focus-visible]:ring-2 data-[focus-visible]:ring-[#6965db] data-[pressed]:scale-95 ${triggerClassName}`}
+      >
+        {trigger}
+      </Button>
+    </ControlTooltip>
     <Popover
       placement={placement}
       offset={10}
@@ -399,6 +456,8 @@ export const AriaMenu: React.FC<AriaMenuProps> = ({
     >
       <Menu
         onAction={(key) => onAction(String(key))}
+        selectionMode={selectedKey === undefined ? 'none' : 'single'}
+        selectedKeys={selectedKey === undefined ? undefined : [selectedKey]}
         className="flex flex-col gap-0.5 outline-none"
       >
         {items.map((item) => (
@@ -406,13 +465,13 @@ export const AriaMenu: React.FC<AriaMenuProps> = ({
             key={item.id}
             id={item.id}
             textValue={item.label}
-            className={({ isFocused }) =>
-              `flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none transition ${
+            className={({ isFocused, isSelected }) =>
+              `flex cursor-pointer items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-xs font-medium outline-none ${
                 item.destructive
                   ? isFocused
                     ? 'bg-rose-500/15 text-rose-500'
                     : 'text-rose-500'
-                  : isFocused
+                  : isFocused || isSelected
                   ? 'bg-[#6965db] text-white'
                   : ''
               }`

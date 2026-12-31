@@ -1,17 +1,19 @@
-import React, { memo, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
-import { findNearestAnchor, getBounds, hitTestElement, isEditableText, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, worldToScreen } from '../utils/geometry';
-import { drawElement } from '../utils/renderer';
+import { getBounds, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
+import { drawElement, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
+import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
-import { cloneElements, deleteElements, detachFromFrame, nudgeElements } from '../utils/boardElements';
+import { cloneElement, cloneLayoutDraft, detachFromFrame, nudgeElements } from '../utils/boardElements';
 import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
-import { HAND_FONTS, type Bounds, type CanvasElement, type Point } from '../types/canvas';
+import { HAND_FONTS, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
 
 export interface CanvasStageHandle {
   center: () => Point;
+  centerOn: (point: Point) => void;
   fitContent: () => void;
   zoomBy: (factor: number) => void;
   editText: (element: CanvasElement, returnFocus: HTMLElement | null) => void;
@@ -23,7 +25,9 @@ export interface CanvasStageHandle {
 interface CanvasStageProps {
   ref: React.Ref<CanvasStageHandle>;
   openLayers: (origin: HTMLElement) => void;
+  getFitInsets: () => { top: number; bottom: number };
   updateZoomPreview: (zoom: number) => void;
+  onViewportChange: (camera: Camera) => void;
   removeElements: (ids: Set<string>) => number;
   elementLabel: (element: CanvasElement) => string;
 }
@@ -31,6 +35,63 @@ interface CanvasStageProps {
 const directionKeys: Record<string, [number, number]> = {
   ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1],
 };
+
+interface EraseGesture {
+  ids: Set<string>;
+  path: Point[];
+  bounds: WeakMap<CanvasElement, Bounds>;
+}
+
+function prepareMove(elements: CanvasElement[], selectedIds: string[]) {
+  const selSet = new Set(selectedIds);
+  const byId = new Map(elements.map((element) => [element.id, element]));
+  for (const id of selectedIds) {
+    const frame = byId.get(id);
+    if (frame?.type !== 'frame') continue;
+    for (const descendant of getDescendantIds(elements, id)) {
+      const child = byId.get(descendant);
+      if (child && !child.locked && !child.hidden) selSet.add(descendant);
+    }
+    if (frame.autoLayout?.enabled) continue;
+    const frameBounds = getBounds(frame);
+    for (const child of elements) {
+      if (child.id === id || child.locked || child.hidden) continue;
+      const bounds = getBounds(child);
+      const cx = bounds.x + bounds.w / 2, cy = bounds.y + bounds.h / 2;
+      if (cx >= frameBounds.x && cx <= frameBounds.x + frameBounds.w &&
+          cy >= frameBounds.y && cy <= frameBounds.y + frameBounds.h) selSet.add(child.id);
+    }
+  }
+  const origMap = new Map<string, CanvasElement>();
+  for (const id of selSet) {
+    const element = byId.get(id);
+    if (element && !element.locked) origMap.set(id, element);
+  }
+  const dependents = new Map<string, string[]>();
+  for (const element of elements) {
+    if (element.type !== 'line' && element.type !== 'arrow') continue;
+    for (const binding of [element.startBind, element.endBind]) {
+      if (!binding) continue;
+      const ids = dependents.get(binding.id);
+      if (ids) ids.push(element.id);
+      else dependents.set(binding.id, [element.id]);
+    }
+  }
+  // A legacy board may bind one connector to another connector.
+  const mutable = new Set(origMap.keys());
+  for (const id of mutable) {
+    for (const dependent of dependents.get(id) ?? []) mutable.add(dependent);
+  }
+  const connectors: CanvasElement[] = [];
+  const draft = elements.map((element) => {
+    if (!mutable.has(element.id)) return element;
+    const copy = cloneElement(element);
+    byId.set(element.id, copy);
+    if (copy.startBind || copy.endBind) connectors.push(copy);
+    return copy;
+  });
+  return { draft, selSet, byId, origMap, connectors, mutable };
+}
 
 function isDarkColor(hex: string): boolean {
   const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
@@ -41,7 +102,7 @@ function isDarkColor(hex: string): boolean {
 }
 
 
-export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZoomPreview, removeElements, elementLabel }: CanvasStageProps) {
+export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel }: CanvasStageProps) {
   const { activePageId, elements, selectedIds, theme, gridMode, pageBackground, sketchMode, canvasFont } = useBoardStore(useShallow((state) => ({
     activePageId: state.activePageId,
     elements: state.elements,
@@ -57,6 +118,38 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     [canvasFont],
   );
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inkCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const inkRef = useRef<CanvasElement | null>(null);
+  const eraserRef = useRef<EraseGesture | null>(null);
+  const anchorIndexRef = useRef<{ elements: CanvasElement[]; find: ReturnType<typeof indexConnectorAnchors> } | null>(null);
+
+  const anchorsFor = useCallback((elements: CanvasElement[]) => {
+    if (anchorIndexRef.current?.elements !== elements) {
+      anchorIndexRef.current = { elements, find: indexConnectorAnchors(elements) };
+    }
+    return anchorIndexRef.current.find;
+  }, []);
+
+  useEffect(() => {
+    let timer: number | null = null;
+    const queue = (state: ReturnType<typeof useBoardStore.getState>) => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = null;
+      if ((state.tool !== 'arrow' && state.tool !== 'line') || anchorIndexRef.current?.elements === state.elements) return;
+      timer = window.setTimeout(() => {
+        timer = null;
+        anchorsFor(state.elements);
+      }, 0);
+    };
+    const unsubscribe = useBoardStore.subscribe((state, previous) => {
+      if (state.tool !== previous.tool || state.elements !== previous.elements) queue(state);
+    });
+    queue(useBoardStore.getState());
+    return () => {
+      unsubscribe();
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [anchorsFor]);
   const sketchRef = useRef(sketchMode);
   const fastRenderRef = useRef(false);
 
@@ -69,15 +162,17 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
   const bgRef = useRef(pageBackground);
   const fontRef = useRef(activeFontFamily);
   const editingRef = useRef<string | null>(null);
-  const requestPaintRef = useRef<(() => void) | null>(null);
+  const requestPaintRef = useRef<((layer: 'scene' | 'ink') => void) | null>(null);
   const pendingMoveRef = useRef<(() => void) | null>(null);
   const wheelSyncTimerRef = useRef<number | null>(null);
   const wheelPageRef = useRef<string | null>(null);
-  const markDirty = useCallback(() => requestPaintRef.current?.(), []);
+  const markDirty = useCallback(() => requestPaintRef.current?.('scene'), []);
+  const markInkDirty = useCallback(() => requestPaintRef.current?.('ink'), []);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
+  const pointerTypeRef = useRef<string | null>(null);
   const pinchRef = useRef<any>(null);
   const interactRef = useRef<any>(null);
   const gestureBaseRef = useRef<{ pageId: string; elements: CanvasElement[] } | null>(null);
@@ -90,6 +185,12 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
   const cancelGesture = useCallback((clearLaser = true) => {
     const pointerIds = [...pointersRef.current.keys()];
     pointersRef.current.clear();
+    pointerTypeRef.current = null;
+    eraserRef.current = null;
+    if (inkRef.current) {
+      inkRef.current = null;
+      markInkDirty();
+    }
     pinchRef.current = null;
     interactRef.current = null;
     pendingMoveRef.current = null;
@@ -109,7 +210,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       if (canvas?.hasPointerCapture(id)) canvas.releasePointerCapture(id);
     }
     markDirty();
-  }, [markDirty, updateZoomPreview]);
+  }, [markDirty, markInkDirty, updateZoomPreview]);
 
   const fitContent = useCallback((persist = true) => {
     const els = useBoardStore.getState().elements.filter((el) => !el.hidden);
@@ -125,24 +226,26 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       maxX = Math.max(maxX, b.x + b.w); maxY = Math.max(maxY, b.y + b.h);
     });
     const cw = Math.max(100, maxX - minX), ch = Math.max(100, maxY - minY);
-    const z = Math.max(0.15, Math.min(1.25, Math.min((vw - 96) / cw, (vh - 180) / ch)));
-    useBoardStore.getState().setCamera({ x: (vw - cw * z) / 2 - minX * z, y: 74 + (vh - 160 - ch * z) / 2 - minY * z, zoom: z }, persist);
-  }, []);
+    const { top, bottom } = getFitInsets();
+    const availableHeight = Math.max(1, vh - top - bottom);
+    const z = Math.max(0.15, Math.min(1.25, (vw - 96) / cw, availableHeight / ch));
+    useBoardStore.getState().setCamera({
+      x: (vw - cw * z) / 2 - minX * z,
+      y: top + (availableHeight - ch * z) / 2 - minY * z,
+      zoom: z,
+    }, persist);
+  }, [getFitInsets]);
 
   useEffect(() => {
-    const id = 'wireboard-hand-font';
-    if (!document.getElementById(id)) {
-      const link = document.createElement('link');
-      link.id = id;
-      link.rel = 'stylesheet';
-      link.href = 'https://fonts.googleapis.com/css2?family=Architects+Daughter&family=Caveat:wght@500;600;700&family=Indie+Flower&family=Kalam:wght@400;700&family=Patrick+Hand&display=swap';
-      document.head.appendChild(link);
-    }
-    const redraw = () => markDirty();
-    if (document.fonts && document.fonts.ready) {
-      document.fonts.ready.then(redraw).catch(() => { });
-    }
-  }, []);
+    const fonts = document.fonts;
+    let mounted = true;
+    void fonts.ready.then(() => { if (mounted) markDirty(); });
+    fonts.addEventListener('loadingdone', markDirty);
+    return () => {
+      mounted = false;
+      fonts.removeEventListener('loadingdone', markDirty);
+    };
+  }, [markDirty]);
 
   useEffect(() => {
     const syncPendingCamera = () => {
@@ -182,19 +285,24 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     if (next !== current.elements) current.setElements(next, true);
   };
 
-  const zoomBy = (factor: number) => {
-    const current = useBoardStore.getState();
-    const camera = camRef.current;
-    const x = window.innerWidth / 2, y = window.innerHeight / 2;
-    const world = screenToWorld(x, y, camera);
-    const zoom = Math.max(0.15, Math.min(4, camera.zoom * factor));
+  const centerOn = (world: Point, zoom = camRef.current.zoom) => {
     if (wheelSyncTimerRef.current !== null) {
       window.clearTimeout(wheelSyncTimerRef.current);
       wheelSyncTimerRef.current = null;
       wheelPageRef.current = null;
       fastRenderRef.current = false;
     }
-    current.setCamera({ x: x - world.x * zoom, y: y - world.y * zoom, zoom });
+    useBoardStore.getState().setCamera({
+      x: window.innerWidth / 2 - world.x * zoom,
+      y: window.innerHeight / 2 - world.y * zoom,
+      zoom,
+    });
+  };
+
+  const zoomBy = (factor: number) => {
+    const camera = camRef.current;
+    const world = screenToWorld(window.innerWidth / 2, window.innerHeight / 2, camera);
+    centerOn(world, Math.max(0.15, Math.min(4, camera.zoom * factor)));
   };
 
   // Excalidraw-style keyboard shortcuts (1-9 tools, Undo/Redo, Delete, Escape)
@@ -261,8 +369,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     return null;
   };
 
-  // Sync store changes into hot-path refs and request a single repaint
-  useEffect(() => {
+  // Keep pointer state synchronized before the canvas becomes interactive.
+  useLayoutEffect(() => {
     const base = gestureBaseRef.current;
     if (base && (base.pageId !== activePageId || base.elements !== elements)) cancelGesture();
     if (textSessionRef.current && textSessionRef.current.pageId !== activePageId) {
@@ -300,14 +408,29 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     }
   }), [markDirty]);
 
-  // Draw one frame for pending input, state changes, or an active animation.
-  useEffect(() => {
+  // Install the frame scheduler before the first pointer event.
+  useLayoutEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
     const native = canvas.getContext('2d');
-    if (!native) return;
+    const inkCanvas = inkCanvasRef.current;
+    const inkContext = inkCanvas?.getContext('2d');
+    if (!native || !inkCanvas || !inkContext) return;
     const renderOptions = { sketchMode: false, fastRender: false };
-    const ctx = Object.assign(native, { renderOptions });
+    const ctx: CanvasRenderingContext2D & DrawingContext = Object.assign(native, { renderOptions });
+    let mounted = true;
+    let loadingMidFi = false;
+    const loadMidFi = () => {
+      if (loadingMidFi || ctx.drawMidFi) return;
+      loadingMidFi = true;
+      void import('../utils/renderMidFiWireframe').then(({ drawMidFiWireframe }) => {
+        if (!mounted) return;
+        ctx.drawMidFi = drawMidFiWireframe;
+        markDirty();
+      }).catch(() => {
+        loadingMidFi = false;
+      });
+    };
 
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
     let vw = window.innerWidth;
@@ -318,6 +441,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       vh = window.innerHeight;
       canvas.width = Math.floor(vw * dpr);
       canvas.height = Math.floor(vh * dpr);
+      inkCanvas.width = canvas.width;
+      inkCanvas.height = canvas.height;
       canvas.style.width = vw + 'px';
       canvas.style.height = vh + 'px';
       markDirty();
@@ -330,10 +455,15 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     let strokeCache = new WeakMap<Point[], Path2D>();
     const images = new CanvasImageCache(markDirty);
     let imageElements: CanvasElement[] | null = null;
+    let lastViewport: Camera | null = null;
     const render = () => {
       renderOptions.sketchMode = sketchRef.current;
       renderOptions.fastRender = fastRenderRef.current;
       const cam = camRef.current;
+      if (cam !== lastViewport) {
+        lastViewport = cam;
+        onViewportChange(cam);
+      }
       const els = elsRef.current;
       const sel = selRef.current;
       const curTheme = themeRef.current;
@@ -343,6 +473,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       const curFont = fontRef.current;
       const curEdit = editingRef.current;
       const interaction = interactRef.current;
+      const erased = eraserRef.current?.ids;
       const committed = useBoardStore.getState().elements;
       if (imageElements !== committed) {
         imageElements = committed;
@@ -352,7 +483,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         }
         images.retainSources(sources);
       }
-      const cacheMode = els === committed ? 'committed' : interaction?.type === 'move' ? 'move' : null;
+      const cacheMode = els === committed ? 'committed' : interaction?.type === 'move' ? 'move'
+        : interaction?.type === 'draw' || interaction?.connector ? 'shape' : null;
       // A drop can reflow the draft in place. Never reuse a preview cache after commit.
       if (cachedElements !== els || cachedMode !== cacheMode) {
         cachedElements = els;
@@ -410,15 +542,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       // Draw only elements inside the visible viewport (viewport culling)
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
-        if (el.hidden || el.containerOnly) continue;
-        const useCache = cacheMode === 'committed' || (cacheMode === 'move' &&
-          !interaction.selSet.has(el.id) && !el.startBind && !el.endBind);
+        if (el.hidden || el.containerOnly || erased?.has(el.id)) continue;
+        const useCache = cacheMode === 'committed' || (cacheMode === 'move' && !interaction.move.mutable.has(el.id)) ||
+          (cacheMode === 'shape' && el.id !== interaction.id);
         let b = useCache ? boundsCache.get(el) : undefined;
         if (!b) {
           b = getBounds(el);
           if (useCache) boundsCache.set(el, b);
         }
         if (b.x + b.w < viewMinX || b.x > viewMaxX || b.y + b.h < viewMinY || b.y > viewMaxY) continue;
+        if (el.type.startsWith('wf-mf-')) loadMidFi();
         drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
       }
       ctx.restore();
@@ -429,7 +562,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         const selEls: CanvasElement[] = [];
         for (let i = 0; i < els.length; i++) {
           const el = els[i];
-          if (!selSet.has(el.id)) continue;
+          if (!selSet.has(el.id) || erased?.has(el.id)) continue;
           selEls.push(el);
           if (el.type === 'line' || el.type === 'arrow') {
             const p1 = worldToScreen(el.x, el.y, cam);
@@ -613,21 +746,49 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       }
     };
 
+    let sceneDirty = false;
+    let inkDirty = false;
+    let inkVisible = false;
+    const paintInk = () => {
+      const ink = inkRef.current;
+      if (!ink && !inkVisible) return;
+      inkContext.setTransform(dpr, 0, 0, dpr, 0, 0);
+      inkContext.clearRect(0, 0, vw, vh);
+      if (ink) {
+        const camera = camRef.current;
+        inkContext.save();
+        inkContext.translate(camera.x, camera.y);
+        inkContext.scale(camera.zoom, camera.zoom);
+        drawElement(inkContext, ink, null, themeRef.current, fontRef.current, undefined, {
+          bounds: { x: ink.x, y: ink.y, w: ink.w, h: ink.h },
+        });
+        inkContext.restore();
+      }
+      inkVisible = Boolean(ink);
+    };
     const tick = () => {
       const move = pendingMoveRef.current;
       pendingMoveRef.current = null;
       // The move can invalidate the canvas. This frame already covers it.
       move?.();
       rafId = null;
-      render();
+      const repaintScene = sceneDirty;
+      const repaintInk = inkDirty;
+      sceneDirty = false;
+      inkDirty = false;
+      if (repaintScene) render();
+      if (repaintInk || (repaintScene && inkRef.current)) paintInk();
     };
-    requestPaintRef.current = () => {
+    requestPaintRef.current = (layer) => {
+      if (layer === 'scene') sceneDirty = true;
+      else inkDirty = true;
       if (rafId === null) rafId = requestAnimationFrame(tick);
     };
     sizeCanvas();
     window.addEventListener('resize', sizeCanvas);
 
     return () => {
+      mounted = false;
       requestPaintRef.current = null;
       pendingMoveRef.current = null;
       images.clear();
@@ -636,7 +797,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       if (wheelSyncTimerRef.current !== null) window.clearTimeout(wheelSyncTimerRef.current);
       wheelSyncTimerRef.current = null;
     };
-  }, [markDirty]);
+  }, [markDirty, onViewportChange]);
 
   const startEdit = (el: CanvasElement, isNew = false, returnFocus: HTMLElement | null = canvasRef.current) => {
     if (el.locked) return;
@@ -669,11 +830,23 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (e.button !== 0 && e.button !== 1) return;
-    if (pointersRef.current.size >= 2 || (pointersRef.current.size === 1 && e.pointerType !== 'touch')) return;
+    const activeType = pointerTypeRef.current;
+    const penTakesOver = activeType === 'touch' && e.pointerType === 'pen';
+    const joinsPinch = activeType === 'touch' && e.pointerType === 'touch' && pointersRef.current.size === 1;
+    if (activeType && !penTakesOver && !joinsPinch) return;
     try {
       e.currentTarget.setPointerCapture(e.pointerId);
     } catch {
       return;
+    }
+    if (penTakesOver) {
+      const camera = camRef.current;
+      const navigating = pinchRef.current || interactRef.current?.type === 'pan';
+      cancelGesture();
+      if (navigating) {
+        camRef.current = camera;
+        useBoardStore.getState().setCamera(camera);
+      }
     }
     if (editingId) finishEdit(true);
     const store = useBoardStore.getState();
@@ -687,6 +860,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     }
     const pt = { x: e.clientX, y: e.clientY };
     pointersRef.current.set(e.pointerId, pt);
+    pointerTypeRef.current = e.pointerType || 'mouse';
 
     if (pointersRef.current.size === 2) {
       const [a, b] = [...pointersRef.current.values()];
@@ -696,6 +870,11 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         cam: { ...camRef.current },
       };
       elsRef.current = store.elements;
+      eraserRef.current = null;
+      if (inkRef.current) {
+        inkRef.current = null;
+        markInkDirty();
+      }
       interactRef.current = null;
       pendingMoveRef.current = null;
       marqueeRef.current = null;
@@ -713,17 +892,15 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     const wx = snapVal(w.x, store.snapToGrid);
     const wy = snapVal(w.y, store.snapToGrid);
 
-    if (store.tool === 'hand' || e.button === 1) {
+    if (store.tool === 'hand' || e.button === 1 || (e.pointerType === 'touch' && store.penOnlyDrawing)) {
       interactRef.current = { type: 'pan', sx: pt.x, sy: pt.y, cam: { ...camRef.current } };
       return;
     }
     if (store.tool === 'eraser') {
-      const hit = [...store.elements].reverse().find((el) => !el.locked && hitTestElement(el, w.x, w.y, camRef.current.zoom));
-      if (hit) {
-        interactRef.current = { type: 'erase', id: hit.id };
-        elsRef.current = deleteElements(store.elements, new Set([hit.id]));
-        markDirty();
-      }
+      const ids = new Set<string>();
+      eraseAtPoint(store.elements, w, camRef.current.zoom, ids);
+      eraserRef.current = { ids, path: [w], bounds: new WeakMap() };
+      if (ids.size) markDirty();
       return;
     }
     if (store.tool === 'select') {
@@ -732,31 +909,24 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         if (single && !single.locked && !['pen', 'pen-arrow', 'highlighter'].includes(single.type)) {
           const handle = hitHandle(single, pt.x, pt.y);
           if (handle) {
-            elsRef.current = cloneElements(store.elements);
-            interactRef.current = { type: 'resize', id: single.id, handle, orig: { ...single } };
+            const connector = single.type === 'line' || single.type === 'arrow';
+            interactRef.current = { type: 'resize', id: single.id, handle, orig: single, start: pt, connector };
             return;
           }
         }
       } else if (store.selectedIds.length >= 2) {
-        const selEls = store.elements.filter((e) => store.selectedIds.includes(e.id));
+        const selected = new Set(store.selectedIds);
+        const selEls = store.elements.filter((e) => selected.has(e.id));
         if (selEls.length >= 2 && !selEls.some((e) => e.locked)) {
           const gb = getSelectionBounds(selEls);
           const handle = hitBoxHandle(gb, pt.x, pt.y);
           if (handle) {
-            const origMap = new Map<string, CanvasElement>();
-            selEls.forEach((el) => origMap.set(el.id, { ...el, points: el.points ? el.points.map((p) => ({ ...p })) : undefined }));
-            elsRef.current = cloneElements(store.elements);
-            interactRef.current = {
-              type: 'resize-group',
-              handle,
-              origBounds: gb,
-              origMap,
-            };
+            interactRef.current = { type: 'resize-group', handle, origBounds: gb, selected: selEls, start: pt };
             return;
           }
         }
       }
-      const hit = [...store.elements].reverse().find((el) => hitTestElement(el, w.x, w.y, store.camera.zoom));
+      const hit = topmostElementAt(store.elements, w, store.camera.zoom);
       if (hit) {
         if (!store.selectedIds.includes(hit.id)) {
           if (hit.groupId) {
@@ -766,36 +936,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
           }
         }
         if (hit.locked) return;
-        const nextSel = useBoardStore.getState().selectedIds;
-        const selSet = new Set(nextSel);
-        // Frame containment: dragging a frame moves explicit descendants + spatially enclosed elements
-        const initialSel = Array.from(selSet);
-        initialSel.forEach((fid) => {
-          const f = elsRef.current.find((x) => x.id === fid);
-          if (!f || f.type !== 'frame') return;
-          getDescendantIds(elsRef.current, f.id).forEach((did) => {
-            const d = elsRef.current.find((x) => x.id === did);
-            if (d && !d.locked && !d.hidden) selSet.add(did);
-          });
-          if (!f.autoLayout?.enabled) {
-            const fb = getBounds(f);
-            elsRef.current.forEach((child) => {
-              if (child.id === f.id || child.locked || child.hidden) return;
-              const cb = getBounds(child);
-              const cx = cb.x + cb.w / 2, cy = cb.y + cb.h / 2;
-              if (cx >= fb.x && cx <= fb.x + fb.w && cy >= fb.y && cy <= fb.y + fb.h) {
-                selSet.add(child.id);
-              }
-            });
-          }
-        });
-        const origMap = new Map<string, CanvasElement>();
-        elsRef.current.forEach((el) => {
-          if (selSet.has(el.id)) origMap.set(el.id, { ...el, points: el.points ? el.points.map((p) => ({ ...p })) : undefined });
-        });
-        elsRef.current = cloneElements(store.elements);
-        const byId = new Map(elsRef.current.map((el) => [el.id, el]));
-        interactRef.current = { type: 'move', sw: w, selSet, origMap, byId };
+        interactRef.current = { type: 'move', sw: w, selectedIds: useBoardStore.getState().selectedIds };
       } else {
         store.setSelectedIds([]);
         interactRef.current = { type: 'marquee', sx: pt.x, sy: pt.y };
@@ -824,31 +965,77 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       const el = makeEl(store.tool, {
         x: w.x, y: w.y, w: 1, h: 1, points: [{ x: w.x, y: w.y }],
         ...store.style,
+        ...(store.tool === 'pen-arrow' ? { arrowHead: 'arrow' } : {}),
         stroke: store.tool === 'highlighter' && store.style.stroke === '#0f172a' ? '#facc15' : store.style.stroke,
       });
-      elsRef.current = [...store.elements, el];
-      markDirty();
-      interactRef.current = { type: 'draw', id: el.id };
+      inkRef.current = el;
+      markInkDirty();
       return;
     }
     const isConn = store.tool === 'arrow' || store.tool === 'line';
-    const startSnap = isConn ? findNearestAnchor(elsRef.current, w.x, w.y, undefined, 22 / camRef.current.zoom) : null;
+    const snapRadius = 22 / camRef.current.zoom;
+    const index = anchorIndexRef.current;
+    const startSnap = isConn
+      ? index?.elements === store.elements ? index.find(w, snapRadius) : nearestConnectorAnchor(store.elements, w, snapRadius)
+      : null;
+    const findAnchor = isConn ? (point: Point, radius: number) => anchorsFor(store.elements)(point, radius) : undefined;
+    if (startSnap) snapAnchorRef.current = startSnap;
     const sx = startSnap ? startSnap.x : wx;
     const sy = startSnap ? startSnap.y : wy;
     const frameCount = store.tool === 'frame' ? store.elements.filter((x) => x.type === 'frame').length + 1 : 0;
     const el = makeEl(store.tool, {
       x: sx, y: sy, w: 0, h: 0, x2: sx, y2: sy, ...store.style,
       ...(startSnap ? { startBind: startSnap.bind } : {}),
+      ...(store.tool === 'line' ? { arrowHead: 'none' } : {}),
       ...(store.tool === 'frame' ? { text: `Frame ${frameCount}`, fill: 'transparent' } : {}),
     });
     elsRef.current = [...store.elements, el];
     markDirty();
-    interactRef.current = { type: 'draw', id: el.id, sw: { x: wx, y: wy } };
+    interactRef.current = { type: 'draw', id: el.id, element: el, sw: { x: wx, y: wy }, connector: isConn, findAnchor };
+  };
+
+  const addInkSamples = (event: PointerEvent, includeEnd = false) => {
+    const points = inkRef.current?.points;
+    if (!points) return;
+    const camera = camRef.current;
+    const minDistance = 0.75 / camera.zoom;
+    const append = (sample: PointerEvent, threshold: number) => {
+      const point = screenToWorld(sample.clientX, sample.clientY, camera);
+      const last = points[points.length - 1];
+      if (Math.hypot(point.x - last.x, point.y - last.y) > threshold) points.push(point);
+    };
+    const previousSize = points.length;
+    for (const sample of event.getCoalescedEvents?.() ?? []) append(sample, minDistance);
+    append(event, includeEnd ? 0 : minDistance);
+    if (points.length !== previousSize) markInkDirty();
+  };
+
+  const queueEraseSamples = (eraser: EraseGesture, event: PointerEvent) => {
+    const camera = camRef.current;
+    for (const sample of [...(event.getCoalescedEvents?.() ?? []), event]) {
+      const point = screenToWorld(sample.clientX, sample.clientY, camera);
+      const last = eraser.path[eraser.path.length - 1];
+      if (point.x !== last.x || point.y !== last.y) eraser.path.push(point);
+    }
+    if (eraser.path.length < 2) return;
+    pendingMoveRef.current = () => {
+      eraseAlongPath(elsRef.current, eraser.path, camera.zoom, eraser.ids, eraser.bounds);
+      eraser.path = eraser.path.slice(-1);
+    };
+    markDirty();
   };
 
   const onPointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
     const pt = { x: e.clientX, y: e.clientY };
     if (!pointersRef.current.has(e.pointerId)) return;
+    if (inkRef.current) {
+      addInkSamples(e.nativeEvent);
+      return;
+    }
+    if (eraserRef.current) {
+      queueEraseSamples(eraserRef.current, e.nativeEvent);
+      return;
+    }
     pointersRef.current.set(e.pointerId, pt);
     if (pinchRef.current && pointersRef.current.size === 2) {
       fastRenderRef.current = true;
@@ -863,7 +1050,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       return;
     }
     const it = interactRef.current;
-    if (it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group') {
+    if (it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group' || it?.connector) {
       pendingMoveRef.current = () => applyPointerMove(pt);
       markDirty();
       return;
@@ -879,7 +1066,6 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     const w = screenToWorld(pt.x, pt.y, camRef.current);
     const wx = snapVal(w.x, snap);
     const wy = snapVal(w.y, snap);
-    const els = elsRef.current;
     if (it.type === 'pan') {
       camRef.current = { ...it.cam, x: it.cam.x + (pt.x - it.sx), y: it.cam.y + (pt.y - it.sy) };
       markDirty();
@@ -889,9 +1075,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     } else if (it.type === 'move') {
       let dx = snapVal(w.x - it.sw.x, snap);
       let dy = snapVal(w.y - it.sw.y, snap);
-      const selSet: Set<string> = it.selSet;
-      const origMap: Map<string, CanvasElement> = it.origMap;
-      const byId: Map<string, CanvasElement> = it.byId;
+      if (!it.move && w.x === it.sw.x && w.y === it.sw.y) return;
+      const move: ReturnType<typeof prepareMove> = it.move ??= prepareMove(elsRef.current, it.selectedIds);
+      const { draft: els, selSet, origMap, byId, connectors } = move;
+      elsRef.current = els;
       const guides: { type: 'v' | 'h'; pos: number }[] = [];
       if (origMap.size && !snap) {
         const findGuides: ReturnType<typeof prepareAlignmentGuides> = it.findGuides ??=
@@ -916,42 +1103,40 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         }
       }
       dropTargetRef.current = computeDropTarget(els, selSet, w.x, w.y);
-      syncBoundConnectors(els, byId);
+      syncBoundConnectors(connectors, byId);
       markDirty();
     } else if (it.type === 'draw') {
-      const el = els.find((x) => x.id === it.id);
-      if (el) {
-        if (el.type === 'pen' || el.type === 'pen-arrow' || el.type === 'highlighter') {
-          if (!el.points) el.points = [];
-          const last = el.points[el.points.length - 1];
-          if (!last || Math.hypot(w.x - last.x, w.y - last.y) >= 1.5) {
-            el.points.push({ x: w.x, y: w.y });
-          }
-        } else if (el.type === 'line' || el.type === 'arrow') {
-          const endSnap = findNearestAnchor(els, w.x, w.y, el.id, 22 / camRef.current.zoom);
-          if (endSnap) {
-            el.x2 = endSnap.x;
-            el.y2 = endSnap.y;
-            el.endBind = endSnap.bind;
-            snapAnchorRef.current = { x: endSnap.x, y: endSnap.y };
-          } else {
-            el.x2 = wx;
-            el.y2 = wy;
-            el.endBind = undefined;
-            snapAnchorRef.current = null;
-          }
-        } else {
-          el.w = snapVal(w.x - it.sw.x, snap);
-          el.h = snapVal(w.y - it.sw.y, snap);
-        }
-        markDirty();
+      const el: CanvasElement = it.element;
+      if (it.connector) {
+        const endSnap = it.findAnchor(w, 22 / camRef.current.zoom);
+        el.x2 = endSnap?.x ?? wx;
+        el.y2 = endSnap?.y ?? wy;
+        el.endBind = endSnap?.bind;
+        snapAnchorRef.current = endSnap;
+      } else {
+        el.w = snapVal(w.x - it.sw.x, snap);
+        el.h = snapVal(w.y - it.sw.y, snap);
       }
+      markDirty();
     } else if (it.type === 'resize') {
       const o: CanvasElement = it.orig;
-      const el = els.find((x) => x.id === it.id);
+      if (!it.element) {
+        if (pt.x === it.start.x && pt.y === it.start.y) return;
+        const original = elsRef.current;
+        if (it.connector) {
+          const copy = cloneElement(o);
+          elsRef.current = original.map((element) => element.id === o.id ? copy : element);
+          it.element = copy;
+          it.findAnchor = anchorsFor(original);
+        } else {
+          elsRef.current = cloneLayoutDraft(original, new Set([o.id]));
+          it.element = elsRef.current.find((element) => element.id === o.id);
+        }
+      }
+      const el: CanvasElement | undefined = it.element;
       if (el) {
         if (el.type === 'line' || el.type === 'arrow') {
-          const endSnap = findNearestAnchor(els, w.x, w.y, el.id, 22 / camRef.current.zoom);
+          const endSnap = it.findAnchor(w, 22 / camRef.current.zoom);
           if (it.handle === 'p1') {
             if (endSnap) { el.x = endSnap.x; el.y = endSnap.y; el.startBind = endSnap.bind; snapAnchorRef.current = { x: endSnap.x, y: endSnap.y }; }
             else { el.x = wx; el.y = wy; el.startBind = undefined; snapAnchorRef.current = null; }
@@ -967,7 +1152,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
           if (h.includes('w')) { const right = o.x + o.w; nx = Math.min(right - 24, wx); nw = right - nx; }
           if (h.includes('n')) { const bot = o.y + o.h; ny = Math.min(bot - 24, wy); nh = bot - ny; }
           el.x = nx; el.y = ny; el.w = nw; el.h = nh;
-          applyAutoLayout(els);
+          applyAutoLayout(elsRef.current);
         }
         markDirty();
       }
@@ -982,7 +1167,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
       const sx = nw / Math.max(1, ob.w);
       const sy = nh / Math.max(1, ob.h);
       const sFont = Math.min(sx, sy);
+      if (!it.origMap) {
+        if (pt.x === it.start.x && pt.y === it.start.y) return;
+        it.origMap = new Map((it.selected as CanvasElement[]).map((element) => [element.id, element]));
+        elsRef.current = cloneLayoutDraft(elsRef.current, new Set<string>(it.origMap.keys()));
+      }
       const origMap: Map<string, CanvasElement> = it.origMap;
+      const els = elsRef.current;
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
         const o = origMap.get(el.id);
@@ -1011,14 +1202,25 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     }
   };
 
-  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const onPointerUp = (e: React.PointerEvent<HTMLCanvasElement>, interrupted = false) => {
     if (!pointersRef.current.has(e.pointerId)) return;
     const current = useBoardStore.getState();
     const base = gestureBaseRef.current;
-    if (base?.pageId === current.activePageId && base.elements === current.elements) {
-      pendingMoveRef.current?.();
-    }
+    const ink = inkRef.current;
+    const erase = eraserRef.current;
     const it = interactRef.current;
+    if (ink) addInkSamples(e.nativeEvent, true);
+    if (base?.pageId === current.activePageId && base.elements === current.elements) {
+      if (erase) queueEraseSamples(erase, e.nativeEvent);
+      // The browser can deliver the release position without a matching move.
+      // A capture-loss event has no usable position, so keep the last preview.
+      const last = pointersRef.current.get(e.pointerId);
+      if (!interrupted && (it?.type === 'draw' || it?.connector) && last && (last.x !== e.clientX || last.y !== e.clientY)) {
+        applyPointerMove({ x: e.clientX, y: e.clientY });
+      } else {
+        pendingMoveRef.current?.();
+      }
+    }
     const activeDrop = dropTargetRef.current;
     const draft = elsRef.current;
     const draftCamera = camRef.current;
@@ -1028,30 +1230,45 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
     // Clear capture and transient state before committing so every exit leaves the canvas ready.
     cancelGesture(false);
     if (!base || base.pageId !== current.activePageId || base.elements !== current.elements) return;
+    if (ink) {
+      current.setElements([...current.elements, ink], true);
+      elsRef.current = useBoardStore.getState().elements;
+      return;
+    }
     if (finishCamera) current.setCamera(draftCamera);
     if (it?.type === 'create-text') startEdit(it.element, true);
-    if (it?.type === 'erase') removeElements(new Set([it.id]));
+    if (erase) {
+      if (erase.ids.size) removeElements(erase.ids);
+      return;
+    }
+    if (draft === base.elements && (it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group')) return;
     if (it?.type === 'draw' || it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group') {
       let committed = draft;
       if (it.type === 'draw') {
-        const drawn = committed.find((el) => el.id === it.id);
-        if (drawn) normalizeBox(drawn);
+        const element: CanvasElement = it.element;
+        if (it.connector) {
+          if (element.x === element.x2 && element.y === element.y2) return;
+        } else {
+          normalizeBox(element);
+          if (element.w <= 0 || element.h <= 0) return;
+        }
       }
       if (it?.type === 'move') {
-        const movedIds: string[] = Array.from(it.selSet || []);
-        const topMovedIds = movedIds.filter((id) => {
-          const el = committed.find((x) => x.id === id);
-          return el && !el.locked && !(el.parentFrameId && it.selSet.has(el.parentFrameId));
+        const { origMap, selSet, byId, connectors } = it.move as ReturnType<typeof prepareMove>;
+        const topMovedIds = [...origMap.keys()].filter((id) => {
+          const el = byId.get(id);
+          return el && !(el.parentFrameId && selSet.has(el.parentFrameId));
         });
         if (activeDrop && topMovedIds.length > 0) {
-          committed = placeElementsInFrameSlot(committed, new Set(topMovedIds), activeDrop.frameId, activeDrop.insertIndex);
+          const moved = new Set(topMovedIds);
+          committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
         } else {
           // Detach children dragged outside their Auto Layout parent frame
           let needsReflow = false;
           for (const id of topMovedIds) {
-            const el = committed.find((x) => x.id === id);
+            const el = byId.get(id);
             if (!el || !el.parentFrameId || el.layoutPosition === 'absolute') continue;
-            const parent = committed.find((x) => x.id === el.parentFrameId);
+            const parent = byId.get(el.parentFrameId);
             if (!parent || !parent.autoLayout?.enabled) continue;
             const pb = getBounds(parent);
             const eb = getBounds(el);
@@ -1065,14 +1282,23 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
               needsReflow = true;
             }
           }
-          if (needsReflow) applyAutoLayout(committed);
-          else syncBoundConnectors(committed);
+          if (needsReflow) {
+            committed = cloneLayoutDraft(committed);
+            applyAutoLayout(committed);
+          } else {
+            syncBoundConnectors(connectors, byId);
+          }
         }
       } else if (it?.type === 'resize' || it?.type === 'resize-group') {
+        if (it.connector) committed = cloneLayoutDraft(committed);
         applyAutoLayout(committed);
       }
       useBoardStore.getState().setElements(committed, true);
       elsRef.current = useBoardStore.getState().elements;
+      if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
+        // Adding a connector does not change any eligible anchor.
+        anchorIndexRef.current.elements = elsRef.current;
+      }
     } else if (it?.type === 'marquee' && marquee) {
       const m = marquee;
       const tl = screenToWorld(m.x, m.y, camRef.current);
@@ -1088,11 +1314,24 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
   const editorAnchor = editingElement && worldToScreen(editingElement.x, editingElement.y, camRef.current);
   const editorWidth = Math.min(288, window.innerWidth - 16);
 
+  const onInterruptedPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
+    if (!pointersRef.current.has(event.pointerId)) return;
+    const interaction = interactRef.current;
+    // A desktop pointer can lose capture at a window edge after a valid drag.
+    // Keep its last meaningful shape. Touch cancellation still discards drafts.
+    if (pointerTypeRef.current !== 'touch' && interaction?.type === 'draw') {
+      onPointerUp(event, true);
+    } else {
+      cancelGesture();
+    }
+  };
+
   useEffect(() => { if (!hasSavedBoard) fitContent(false); }, [fitContent]);
 
   useImperativeHandle(ref, () => ({
     center: () => screenToWorld(window.innerWidth / 2, window.innerHeight / 2, camRef.current),
     fitContent,
+    centerOn,
     zoomBy,
     editText: (element, returnFocus) => startEdit(element, false, returnFocus),
     nudge,
@@ -1142,9 +1381,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
         }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
-        onPointerUp={onPointerUp}
-        onPointerCancel={(e) => { if (pointersRef.current.has(e.pointerId)) cancelGesture(); }}
-        onLostPointerCapture={(e) => { if (pointersRef.current.has(e.pointerId)) cancelGesture(); }}
+        onPointerUp={(event) => onPointerUp(event)}
+        onPointerCancel={onInterruptedPointer}
+        onLostPointerCapture={onInterruptedPointer}
         onDoubleClick={(e) => {
           const w = screenToWorld(e.clientX, e.clientY, camRef.current);
           const hit = [...elsRef.current].reverse().find((el) => hitTestElement(el, w.x, w.y, camRef.current.zoom));
@@ -1169,6 +1408,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, updateZo
           }, 120);
         }}
       />
+
+      <canvas ref={inkCanvasRef} data-live-ink="" aria-hidden="true" className="pointer-events-none fixed inset-0 h-full w-full" />
 
       <p id="canvas-keyboard" className="sr-only">
         Enter opens Layers. Arrow keys pan the canvas or move selected elements. Shift and an arrow moves farther.

@@ -1,0 +1,1228 @@
+import {
+  IconArrowDown,
+  IconArrowRight,
+  IconArrowsHorizontal,
+  IconArrowsLeftRight,
+  IconArrowsMaximize,
+  IconArrowsMinimize,
+  IconArrowsVertical,
+  IconArrowUp,
+  IconBan,
+  IconBorderCornerPill,
+  IconBorderCornerRounded,
+  IconBorderCornerSquare,
+  IconBoxAlignTopLeft,
+  IconCircle,
+  IconCircleHalf2,
+  IconCopy,
+  IconCornerUpRight,
+  IconDiamond,
+  IconDimensions,
+  IconDropletHalf2,
+  IconDropletOff,
+  IconEdit,
+  IconLayersOff,
+  IconLayersUnion,
+  IconLayoutAlignBottom,
+  IconLayoutAlignCenter,
+  IconLayoutAlignLeft,
+  IconLayoutAlignMiddle,
+  IconLayoutAlignRight,
+  IconLayoutAlignTop,
+  IconLayoutBoard,
+  IconLayoutColumns,
+  IconLayoutDistributeHorizontal,
+  IconLayoutDistributeVertical,
+  IconLayoutGrid,
+  IconLayoutRows,
+  IconLineDashed,
+  IconLineDotted,
+  IconLinkOff,
+  IconLock,
+  IconLockOpen,
+  IconMinus,
+  IconPin,
+  IconPlus,
+  IconPointFilled,
+  IconPower,
+  IconSlash,
+  IconSpace,
+  IconTextDecrease,
+  IconTextIncrease,
+  IconTrash,
+  IconTypography,
+  IconVectorSpline,
+  IconWand,
+  IconWriting,
+} from '@tabler/icons-react';
+import { memo, type RefObject } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import type { CanvasStageHandle } from './CanvasStage';
+import { useBoardStore } from '../store/useBoardStore';
+import { SOFT_AUTUMN_COLORS } from '../theme/tokens';
+import { getBounds, isEditableText, syncBoundConnectors } from '../utils/geometry';
+import { cloneElements, detachFromFrame, duplicateElements } from '../utils/boardElements';
+import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
+import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
+import {
+  HAND_FONTS,
+  type ArrowHead,
+  type AutoLayoutAlign,
+  type AutoLayoutDirection,
+  type AutoLayoutJustify,
+  type CanvasElement,
+  type ChildAlignSelf,
+  type ChildLayoutPosition,
+  type ConnectorStyle,
+  type FrameAutoLayout,
+  type HandFontId,
+  type StrokeStyle,
+} from '../types/canvas';
+
+interface ElementInspectorProps {
+  stageRef: RefObject<CanvasStageHandle | null>;
+  isDark: boolean;
+  island: string;
+  activePill: string;
+  hoverItem: string;
+  divider: string;
+  removeElements: (ids: Set<string>) => number;
+  notify: (message: string) => void;
+}
+
+export const ElementInspector = memo(function ElementInspector({
+  stageRef, isDark, island, activePill, hoverItem, divider, removeElements, notify,
+}: ElementInspectorProps) {
+  const store = useBoardStore(useShallow((state) => ({
+    selectedIds: state.selectedIds,
+    style: state.style,
+    tool: state.tool,
+    canvasFont: state.canvasFont,
+    commitHistory: state.commitHistory,
+    setCanvasFont: state.setCanvasFont,
+    setElements: state.setElements,
+    setSelectedIds: state.setSelectedIds,
+    updateStyle: state.updateStyle,
+  })));
+  const selectedElsForGrp = useBoardStore(useShallow((state) => {
+    const { elements, selectedIds } = state;
+    if (selectedIds.length === 0) return [];
+    if (selectedIds.length === 1) {
+      const selected = elements.find((element) => element.id === selectedIds[0]);
+      return selected ? [selected] : [];
+    }
+    const ids = new Set(selectedIds);
+    return elements.filter((element) => ids.has(element.id));
+  }));
+  const { selectedIds } = store;
+  const parentId = selectedElsForGrp.length === 1 ? selectedElsForGrp[0].parentFrameId : undefined;
+  const parentAutoFrame = useBoardStore((state) => parentId
+    ? state.elements.find((el) => el.id === parentId && el.type === 'frame' && el.autoLayout?.enabled)
+    : undefined);
+  const activeFontFamily = HAND_FONTS.find((font) => font.id === store.canvasFont)?.family ?? HAND_FONTS[0].family;
+
+  const handleGroup = () => {
+    const current = useBoardStore.getState();
+    if (current.selectedIds.length < 2) return;
+    const ids = new Set(current.selectedIds);
+    const gid = 'grp_' + Date.now();
+    current.setElements(
+      current.elements.map((el) => (ids.has(el.id) ? { ...el, groupId: gid } : el)),
+      true
+    );
+    notify(`Grouped ${current.selectedIds.length} elements`);
+  };
+
+  const handleUngroup = async () => {
+    const source = useBoardStore.getState();
+    const ids = new Set(source.selectedIds);
+    if (ids.size === 0) return;
+    const selectedEls = source.elements.filter((el) => ids.has(el.id));
+    if (selectedEls.length === 1 && selectedEls[0].type.startsWith('wf-')) {
+      const target = selectedEls[0];
+      const pageId = source.activePageId;
+      try {
+        const { ungroupWireframe } = await import('../utils/ungroup');
+        const current = useBoardStore.getState();
+        const idx = current.elements.indexOf(target);
+        if (current.activePageId !== pageId || idx === -1) return;
+        const font = HAND_FONTS.find((item) => item.id === current.canvasFont)?.family ?? HAND_FONTS[0].family;
+        const children = ungroupWireframe(target, current.theme, font, current.sketchMode);
+        if (!children.length) return;
+        const next = [...current.elements.slice(0, idx), ...children, ...current.elements.slice(idx + 1)];
+        current.setElements(next, true);
+        current.setSelectedIds(children.slice(1).map((child) => child.id));
+        notify(`Ungrouped into ${children.length - 1} editable elements`);
+      } catch {
+        notify('The wireframe could not be ungrouped.');
+      }
+      return;
+    }
+    const gids = new Set(selectedEls.map((el) => el.groupId).filter(Boolean));
+    if (gids.size > 0) {
+      store.setElements(
+        source.elements.map((el) => (el.groupId && gids.has(el.groupId) ? { ...el, groupId: undefined } : el)),
+        true
+      );
+      notify('Ungrouped elements');
+    }
+  };
+
+  const canUngroup =
+    (selectedElsForGrp.length === 1 && selectedElsForGrp[0].type.startsWith('wf-') && !selectedElsForGrp[0].locked) ||
+    selectedElsForGrp.some((el) => Boolean(el.groupId));
+  const canGroup = !canUngroup && selectedElsForGrp.length >= 2;
+  const showGrpToggle = canUngroup || canGroup;
+  const selectedEl = selectedElsForGrp.length === 1 ? selectedElsForGrp[0] : undefined;
+
+  const updateFrameAutoLayout = (frameId: string, patch: Partial<FrameAutoLayout>, commit = true) => {
+    const next = cloneElements(useBoardStore.getState().elements);
+    const frame = next.find((e) => e.id === frameId);
+    if (!frame || frame.type !== 'frame') return;
+    const wasEnabled = Boolean(frame.autoLayout?.enabled);
+    const merged: FrameAutoLayout = { ...DEFAULT_AUTO_LAYOUT, ...(frame.autoLayout || {}), ...patch };
+    frame.autoLayout = merged;
+    if (!wasEnabled && merged.enabled) {
+      adoptFrameChildren(next, frameId);
+    }
+    if (merged.enabled) {
+      applyAutoLayout(next);
+    }
+    store.setElements(next, commit);
+  };
+
+  const updateChildLayout = (
+    childId: string,
+    patch: { layoutPosition?: ChildLayoutPosition; alignSelf?: ChildAlignSelf; flexGrow?: CanvasElement['flexGrow']; detach?: boolean },
+    commit = true
+  ) => {
+    const next = cloneElements(useBoardStore.getState().elements);
+    const child = next.find((e) => e.id === childId);
+    if (!child) return;
+    if (patch.detach) {
+      detachFromFrame(child);
+    } else {
+      if (patch.layoutPosition !== undefined) child.layoutPosition = patch.layoutPosition;
+      if (patch.alignSelf !== undefined) child.alignSelf = patch.alignSelf;
+      if (patch.flexGrow !== undefined) child.flexGrow = patch.flexGrow;
+    }
+    applyAutoLayout(next);
+    store.setElements(next, commit);
+  };
+
+  const reorderSelectedChild = (childId: string, delta: -1 | 1) => {
+    const { elements } = useBoardStore.getState();
+    const next = reorderChildInFrame(elements, childId, delta);
+    if (next !== elements) store.setElements(next, true);
+  };
+
+  const curStroke = selectedEl ? selectedEl.stroke : store.style.stroke;
+  const curFill = selectedEl ? selectedEl.fill : store.style.fill;
+  const curWidth = selectedEl ? (selectedEl.strokeWidth || 2) : store.style.strokeWidth;
+  const curDash = selectedEl ? (selectedEl.strokeStyle || 'solid') : store.style.strokeStyle;
+  const curArrow = selectedEl ? (selectedEl.arrowHead ?? (selectedEl.type === 'arrow' ? 'arrow' : 'none')) : store.style.arrowHead;
+  const curConn: ConnectorStyle = selectedEl ? (selectedEl.connectorStyle || 'straight') : store.style.connectorStyle;
+  const curRadius = selectedEl ? (selectedEl.radius !== undefined ? selectedEl.radius : 10) : store.style.radius;
+  const curFontSize = selectedEl ? (selectedEl.fontSize || 14) : store.style.fontSize;
+  const curOpacity = selectedEl ? (selectedEl.opacity ?? 1) : store.style.opacity;
+
+  const alignSelected = (mode: 'left' | 'center-h' | 'right' | 'top' | 'middle-v' | 'bottom' | 'dist-h' | 'dist-v') => {
+    const { elements, selectedIds: idsNow } = useBoardStore.getState();
+    const selSet = new Set(idsNow);
+    const list = elements.filter((e) => selSet.has(e.id) && !e.locked);
+    if (list.length < 2) return;
+    const boxes = list.map((el) => ({ el, b: getBounds(el) }));
+    const minX = Math.min(...boxes.map((x) => x.b.x));
+    const maxX = Math.max(...boxes.map((x) => x.b.x + x.b.w));
+    const minY = Math.min(...boxes.map((x) => x.b.y));
+    const maxY = Math.max(...boxes.map((x) => x.b.y + x.b.h));
+    const midX = (minX + maxX) / 2;
+    const midY = (minY + maxY) / 2;
+    const deltas = new Map<string, { dx: number; dy: number }>();
+
+    if (mode === 'dist-h' && boxes.length >= 3) {
+      const sorted = [...boxes].sort((a, b) => a.b.x - b.b.x);
+      const totalW = sorted.reduce((s, x) => s + x.b.w, 0);
+      const gap = (maxX - minX - totalW) / (sorted.length - 1);
+      let cursor = minX;
+      sorted.forEach(({ el, b }) => {
+        deltas.set(el.id, { dx: cursor - b.x, dy: 0 });
+        cursor += b.w + gap;
+      });
+    } else if (mode === 'dist-v' && boxes.length >= 3) {
+      const sorted = [...boxes].sort((a, b) => a.b.y - b.b.y);
+      const totalH = sorted.reduce((s, x) => s + x.b.h, 0);
+      const gap = (maxY - minY - totalH) / (sorted.length - 1);
+      let cursor = minY;
+      sorted.forEach(({ el, b }) => {
+        deltas.set(el.id, { dx: 0, dy: cursor - b.y });
+        cursor += b.h + gap;
+      });
+    } else {
+      boxes.forEach(({ el, b }) => {
+        let dx = 0, dy = 0;
+        if (mode === 'left') dx = minX - b.x;
+        else if (mode === 'center-h') dx = midX - (b.x + b.w / 2);
+        else if (mode === 'right') dx = maxX - (b.x + b.w);
+        else if (mode === 'top') dy = minY - b.y;
+        else if (mode === 'middle-v') dy = midY - (b.y + b.h / 2);
+        else if (mode === 'bottom') dy = maxY - (b.y + b.h);
+        deltas.set(el.id, { dx, dy });
+      });
+    }
+    const next = elements.map((el) => {
+      const d = deltas.get(el.id);
+      if (!d) return el;
+      return {
+        ...el,
+        x: el.x + d.dx,
+        y: el.y + d.dy,
+        ...(el.x2 !== undefined ? { x2: el.x2 + d.dx } : {}),
+        ...(el.y2 !== undefined ? { y2: el.y2 + d.dy } : {}),
+        ...(el.points ? { points: el.points.map((p) => ({ x: p.x + d.dx, y: p.y + d.dy })) } : {}),
+      };
+    });
+    syncBoundConnectors(next);
+    store.setElements(next, true);
+  };
+
+  // When nothing is selected under Select/Hand, show default Excalidraw style controls;
+  // when a specific element or drawing tool is active, filter to applicable style controls.
+  const isDefaultIdle = selectedElsForGrp.length === 0 && ['select', 'hand', 'eraser', 'laser', 'image'].includes(store.tool);
+  const types = selectedElsForGrp.length ? selectedElsForGrp.map((item) => item.type) : [store.tool];
+  const allTypes = (test: (type: string) => boolean) => types.every(test);
+  const canStyle = isDefaultIdle || allTypes((type) => type !== 'image');
+  const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text'].includes(type)));
+  const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
+  const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
+  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'callout', 'frame', 'sticky'].includes(type) || type.startsWith('wf-'));
+  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame'].includes(type) || type.startsWith('wf-'));
+  const canOpacity = isDefaultIdle || canStyle || selectedIds.length > 0;
+  const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter'].includes(selectedEl.type));
+  const iconBtn = `h-10 w-10 shrink-0 rounded-xl ${hoverItem}`;
+
+  return (
+    <AriaToolbar
+      aria-label="Element options"
+      style={{ WebkitOverflowScrolling: 'touch' }}
+      className={`pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto touch-pan-x no-scrollbar rounded-2xl border p-2 ${island}`}
+    >
+      {/* Stroke Color */}
+      {canStyle && (
+        <AriaPopover
+          isDark={isDark}
+          title="Stroke color"
+          aria-label="Stroke color"
+          triggerClassName={iconBtn}
+          popoverClassName="w-[280px] p-2.5"
+          trigger={
+            curStroke === 'transparent' ? (
+              <IconBan size={20} stroke={2} className="opacity-65" />
+            ) : (
+              <span className="h-5 w-5 rounded-md border border-black/15 shadow-xs" style={{ backgroundColor: curStroke }} />
+            )
+          }
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <AriaButton
+                  onPress={() => { store.updateStyle({ stroke: 'transparent' }); close(); }}
+                  title="No Stroke"
+                  className={`h-7 gap-1.5 rounded-lg border px-2 text-[11px] font-medium ${curStroke === 'transparent' ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+                >
+                  <IconBan size={14} stroke={2} />
+                  <span>None</span>
+                </AriaButton>
+                <span className="font-mono text-[10px] opacity-60">{curStroke === 'transparent' ? 'None' : curStroke}</span>
+              </div>
+              <div className="grid grid-cols-9 gap-1">
+                {SOFT_AUTUMN_COLORS.map((c) => (
+                  <AriaButton
+                    key={c}
+                    onPress={() => { store.updateStyle({ stroke: c }); close(); }}
+                    title={c}
+                    aria-label={`Stroke ${c}`}
+                    className={`h-6.5 w-6.5 rounded-md border-2 ${curStroke === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+                  >
+                    <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c }} />
+                  </AriaButton>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Background Fill */}
+      {canFill && (
+        <AriaPopover
+          isDark={isDark}
+          title="Background fill"
+          aria-label="Background fill"
+          triggerClassName={iconBtn}
+          popoverClassName="w-[280px] p-2.5"
+          trigger={
+            curFill === 'transparent' ? (
+              <IconDropletOff size={20} stroke={2} className="opacity-65" />
+            ) : (
+              <span className="h-5 w-5 rounded-md border border-black/15 shadow-xs" style={{ backgroundColor: curFill }} />
+            )
+          }
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2">
+              <div className="flex items-center justify-between">
+                <AriaButton
+                  onPress={() => { store.updateStyle({ fill: 'transparent' }); close(); }}
+                  title="No Fill"
+                  className={`h-7 gap-1.5 rounded-lg border px-2 text-[11px] font-medium ${curFill === 'transparent' ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+                >
+                  <IconDropletOff size={14} stroke={2} />
+                  <span>None</span>
+                </AriaButton>
+                <span className="font-mono text-[10px] opacity-60">{curFill === 'transparent' ? 'None' : curFill}</span>
+              </div>
+              <div className="grid grid-cols-9 gap-1">
+                {SOFT_AUTUMN_COLORS.map((c) => (
+                  <AriaButton
+                    key={c}
+                    onPress={() => { store.updateStyle({ fill: c }); close(); }}
+                    title={c}
+                    aria-label={`Fill ${c}`}
+                    className={`h-6.5 w-6.5 rounded-md border-2 ${curFill === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+                  >
+                    <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c }} />
+                  </AriaButton>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Stroke Width & Style */}
+      {canStyle && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Stroke: ${curWidth}px ${curDash}`}
+          aria-label="Stroke width and style"
+          triggerClassName={iconBtn}
+          popoverClassName="w-56 p-3"
+          trigger={
+            curDash === 'dashed' ? <IconLineDashed size={20} stroke={2} />
+              : curDash === 'dotted' ? <IconLineDotted size={20} stroke={2} />
+              : <IconMinus size={20} stroke={Math.min(3, Math.max(1.8, curWidth * 0.45))} />
+          }
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2.5 text-[11px]">
+              <div className="flex items-center justify-between font-semibold opacity-70">
+                <span>Stroke width</span>
+                <span className="font-mono">{curWidth}px</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {[1, 2, 4, 6, 9].map((w) => (
+                  <AriaToggle
+                    key={w}
+                    isSelected={curWidth === w}
+                    onChange={() => store.updateStyle({ strokeWidth: w })}
+                    title={`${w}px`}
+                    aria-label={`Stroke ${w}px`}
+                    className={`h-9 rounded-xl ${curWidth === w ? activePill : hoverItem}`}
+                  >
+                    <span className="block w-5 rounded-full bg-current" style={{ height: `${Math.min(6, Math.max(1.5, w * 0.72))}px` }} />
+                  </AriaToggle>
+                ))}
+              </div>
+              <span className="font-semibold opacity-70">Stroke style</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'solid' as StrokeStyle, label: 'Solid', icon: <IconMinus size={18} stroke={2.2} /> },
+                  { id: 'dashed' as StrokeStyle, label: 'Dashed', icon: <IconLineDashed size={18} stroke={2.2} /> },
+                  { id: 'dotted' as StrokeStyle, label: 'Dotted', icon: <IconLineDotted size={18} stroke={2.2} /> },
+                ]).map((st) => (
+                  <AriaToggle
+                    key={st.id}
+                    isSelected={curDash === st.id}
+                    onChange={() => { store.updateStyle({ strokeStyle: st.id }); close(); }}
+                    title={st.label}
+                    aria-label={st.label}
+                    className={`h-9 rounded-xl ${curDash === st.id ? activePill : hoverItem}`}
+                  >
+                    {st.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Arrowhead */}
+      {canArrow && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Arrowhead: ${curArrow}`}
+          aria-label="Arrowhead style"
+          triggerClassName={iconBtn}
+          popoverClassName="p-2.5"
+          trigger={
+            curArrow === 'arrow' ? <IconArrowRight size={20} stroke={2} />
+              : curArrow === 'double' ? <IconArrowsLeftRight size={20} stroke={2} />
+              : curArrow === 'dot' ? <IconPointFilled size={20} />
+              : curArrow === 'diamond' ? <IconDiamond size={20} stroke={2} />
+              : <IconMinus size={20} stroke={2} />
+          }
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2 text-[11px]">
+              <span className="font-semibold opacity-70">Arrowhead</span>
+              <div className="grid grid-cols-5 gap-1.5">
+                {([
+                  { id: 'none' as ArrowHead, label: 'None', icon: <IconMinus size={18} stroke={2} /> },
+                  { id: 'arrow' as ArrowHead, label: 'Arrow', icon: <IconArrowRight size={18} stroke={2} /> },
+                  { id: 'double' as ArrowHead, label: 'Double', icon: <IconArrowsLeftRight size={18} stroke={2} /> },
+                  { id: 'dot' as ArrowHead, label: 'Dot', icon: <IconPointFilled size={18} /> },
+                  { id: 'diamond' as ArrowHead, label: 'Diamond', icon: <IconDiamond size={18} stroke={2} /> },
+                ]).map((opt) => (
+                  <AriaToggle
+                    key={opt.id}
+                    isSelected={curArrow === opt.id}
+                    onChange={() => { store.updateStyle({ arrowHead: opt.id }); close(); }}
+                    title={opt.label}
+                    aria-label={opt.label}
+                    className={`h-9 w-9 rounded-xl ${curArrow === opt.id ? activePill : hoverItem}`}
+                  >
+                    {opt.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Connector Routing */}
+      {canRoute && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Connector: ${curConn}`}
+          aria-label="Connector routing"
+          triggerClassName={iconBtn}
+          popoverClassName="p-2.5"
+          trigger={
+            curConn === 'curved' ? <IconVectorSpline size={20} stroke={2} />
+              : curConn === 'elbow' ? <IconCornerUpRight size={20} stroke={2} />
+              : <IconSlash size={20} stroke={2} />
+          }
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2 text-[11px]">
+              <span className="font-semibold opacity-70">Connector</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {([
+                  { id: 'straight' as ConnectorStyle, label: 'Straight', icon: <IconSlash size={18} stroke={2} /> },
+                  { id: 'curved' as ConnectorStyle, label: 'Curved', icon: <IconVectorSpline size={18} stroke={2} /> },
+                  { id: 'elbow' as ConnectorStyle, label: 'Elbow', icon: <IconCornerUpRight size={18} stroke={2} /> },
+                ]).map((opt) => (
+                  <AriaToggle
+                    key={opt.id}
+                    isSelected={curConn === opt.id}
+                    onChange={() => { store.updateStyle({ connectorStyle: opt.id }); close(); }}
+                    title={opt.label}
+                    aria-label={opt.label}
+                    className={`h-9 w-9 rounded-xl ${curConn === opt.id ? activePill : hoverItem}`}
+                  >
+                    {opt.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Corner Radius */}
+      {canRound && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Corners: ${curRadius}px`}
+          aria-label="Corner radius"
+          triggerClassName={iconBtn}
+          popoverClassName="w-56 p-3"
+          trigger={<IconBorderCornerRounded size={20} stroke={2} />}
+        >
+          <div className="flex flex-col gap-2.5 text-[11px]">
+            <div className="flex items-center justify-between font-semibold opacity-70">
+              <span>Corners</span>
+              <div className="flex items-center gap-1">
+                <AriaButton
+                  onPress={() => store.updateStyle({ radius: Math.max(0, curRadius - 2) })}
+                  title="Decrease radius"
+                  aria-label="Decrease radius"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconMinus size={14} stroke={2} />
+                </AriaButton>
+                <span className="min-w-[34px] text-center font-mono">{curRadius}px</span>
+                <AriaButton
+                  onPress={() => store.updateStyle({ radius: Math.min(36, curRadius + 2) })}
+                  title="Increase radius"
+                  aria-label="Increase radius"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconPlus size={14} stroke={2} />
+                </AriaButton>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {([
+                { v: 0, l: 'Sharp', icon: <IconBorderCornerSquare size={18} stroke={2} /> },
+                { v: 8, l: 'Soft', icon: <IconBorderCornerRounded size={18} stroke={2} /> },
+                { v: 18, l: 'Round', icon: <IconBorderCornerPill size={18} stroke={2} /> },
+                { v: 32, l: 'Pill', icon: <IconCircle size={18} stroke={2} /> },
+              ]).map((c) => (
+                <AriaToggle
+                  key={c.v}
+                  isSelected={curRadius === c.v}
+                  onChange={() => store.updateStyle({ radius: c.v })}
+                  title={`${c.l} (${c.v}px)`}
+                  aria-label={`${c.l} ${c.v}px`}
+                  className={`h-9 rounded-xl ${curRadius === c.v ? activePill : hoverItem}`}
+                >
+                  {c.icon}
+                </AriaToggle>
+              ))}
+            </div>
+          </div>
+        </AriaPopover>
+      )}
+
+      {/* Font Size */}
+      {canText && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Text size: ${curFontSize}px`}
+          aria-label="Text size"
+          triggerClassName={iconBtn}
+          popoverClassName="w-56 p-3"
+          trigger={<IconTypography size={20} stroke={2} />}
+        >
+          <div className="flex flex-col gap-2.5 text-[11px]">
+            <div className="flex items-center justify-between font-semibold opacity-70">
+              <span>Font size</span>
+              <div className="flex items-center gap-1">
+                <AriaButton
+                  onPress={() => store.updateStyle({ fontSize: Math.max(10, curFontSize - 2) })}
+                  title="Decrease font size"
+                  aria-label="Decrease font size"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconTextDecrease size={15} stroke={2} />
+                </AriaButton>
+                <span className="min-w-[34px] text-center font-mono">{curFontSize}px</span>
+                <AriaButton
+                  onPress={() => store.updateStyle({ fontSize: Math.min(48, curFontSize + 2) })}
+                  title="Increase font size"
+                  aria-label="Increase font size"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconTextIncrease size={15} stroke={2} />
+                </AriaButton>
+              </div>
+            </div>
+            <div className="grid grid-cols-5 gap-1.5">
+              {[12, 14, 18, 24, 32].map((sz) => (
+                <AriaToggle
+                  key={sz}
+                  isSelected={curFontSize === sz}
+                  onChange={() => store.updateStyle({ fontSize: sz })}
+                  title={`${sz}px`}
+                  aria-label={`${sz}px`}
+                  className={`h-9 rounded-xl font-mono font-semibold ${curFontSize === sz ? activePill : hoverItem}`}
+                >
+                  {sz}
+                </AriaToggle>
+              ))}
+            </div>
+          </div>
+        </AriaPopover>
+      )}
+
+      {/* Opacity */}
+      {canOpacity && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Opacity: ${Math.round(curOpacity * 100)}%`}
+          aria-label="Opacity"
+          triggerClassName={iconBtn}
+          popoverClassName="w-56 p-3"
+          trigger={<IconDropletHalf2 size={20} stroke={2} />}
+        >
+          <div className="flex flex-col gap-2.5 text-[11px]">
+            <div className="flex items-center justify-between font-semibold opacity-70">
+              <span>Opacity</span>
+              <div className="flex items-center gap-1">
+                <AriaButton
+                  onPress={() => store.updateStyle({ opacity: Math.max(0.2, Math.round((curOpacity - 0.1) * 100) / 100) })}
+                  title="Decrease opacity"
+                  aria-label="Decrease opacity"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconMinus size={14} stroke={2} />
+                </AriaButton>
+                <span className="min-w-[36px] text-center font-mono">{Math.round(curOpacity * 100)}%</span>
+                <AriaButton
+                  onPress={() => store.updateStyle({ opacity: Math.min(1, Math.round((curOpacity + 0.1) * 100) / 100) })}
+                  title="Increase opacity"
+                  aria-label="Increase opacity"
+                  className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                >
+                  <IconPlus size={14} stroke={2} />
+                </AriaButton>
+              </div>
+            </div>
+            <div className="grid grid-cols-4 gap-1.5">
+              {[25, 50, 75, 100].map((pct) => (
+                <AriaToggle
+                  key={pct}
+                  isSelected={Math.round(curOpacity * 100) === pct}
+                  onChange={() => store.updateStyle({ opacity: pct / 100 })}
+                  title={`${pct}% opacity`}
+                  aria-label={`${pct}% opacity`}
+                  className={`h-9 rounded-xl ${Math.round(curOpacity * 100) === pct ? activePill : hoverItem}`}
+                >
+                  <IconCircleHalf2 size={18} stroke={2} style={{ opacity: Math.max(0.3, pct / 100) }} />
+                </AriaToggle>
+              ))}
+            </div>
+          </div>
+        </AriaPopover>
+      )}
+
+      {/* Handwritten Font */}
+      {canText && (
+        <AriaSelect
+          isDark={isDark}
+          title={`Font: ${HAND_FONTS.find((f) => f.id === (selectedEl ? (HAND_FONTS.find((hf) => hf.family === selectedEl.fontFamily)?.id || store.canvasFont) : store.canvasFont))?.label || 'Font'}`}
+          aria-label="Handwritten font"
+          selectedKey={selectedEl ? (HAND_FONTS.find((f) => f.family === selectedEl.fontFamily)?.id || store.canvasFont) : store.canvasFont}
+          onSelectionChange={(key) => {
+            const id = key as HandFontId;
+            if (selectedEl) {
+              const fam = HAND_FONTS.find((f) => f.id === id)?.family || HAND_FONTS[0].family;
+              store.setElements(useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, fontFamily: fam } : el)), true);
+            } else {
+              store.setCanvasFont(id);
+            }
+          }}
+          triggerClassName={iconBtn}
+          trigger={<IconWriting size={20} stroke={2} />}
+          items={HAND_FONTS.map((f) => ({
+            id: f.id,
+            label: f.label,
+            style: { fontFamily: f.family, fontSize: '13px' },
+          }))}
+        />
+      )}
+
+      {selectedIds.length > 0 && <div className={`mx-1 h-6 w-px shrink-0 ${divider}`} />}
+
+      {/* Group / Ungroup + Align */}
+      {showGrpToggle && (
+        <>
+          <AriaToggle
+            isSelected={canUngroup}
+            onPress={canUngroup ? handleUngroup : handleGroup}
+            title={canUngroup ? 'Ungroup to edit inner elements' : 'Group selected elements'}
+            aria-label={canUngroup ? 'Ungroup elements' : 'Group elements'}
+            className={`h-10 w-10 shrink-0 rounded-xl ${canUngroup ? activePill : hoverItem}`}
+          >
+            {canUngroup ? <IconLayersOff size={20} stroke={2} /> : <IconLayersUnion size={20} stroke={2} />}
+          </AriaToggle>
+          {selectedIds.length >= 2 && (
+            <AriaPopover
+              isDark={isDark}
+              title="Align & Distribute"
+              aria-label="Align and distribute"
+              triggerClassName={iconBtn}
+              popoverClassName="w-48 p-2.5"
+              trigger={<IconLayoutAlignCenter size={20} stroke={2} />}
+            >
+              <div className="flex flex-col gap-2 text-[11px]">
+                <span className="px-1 font-semibold opacity-65">Align</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  <AriaButton onPress={() => alignSelected('left')} title="Align Left" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignLeft size={18} stroke={2} /></AriaButton>
+                  <AriaButton onPress={() => alignSelected('center-h')} title="Align Center" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignCenter size={18} stroke={2} /></AriaButton>
+                  <AriaButton onPress={() => alignSelected('right')} title="Align Right" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignRight size={18} stroke={2} /></AriaButton>
+                  <AriaButton onPress={() => alignSelected('top')} title="Align Top" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignTop size={18} stroke={2} /></AriaButton>
+                  <AriaButton onPress={() => alignSelected('middle-v')} title="Align Middle" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignMiddle size={18} stroke={2} /></AriaButton>
+                  <AriaButton onPress={() => alignSelected('bottom')} title="Align Bottom" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutAlignBottom size={18} stroke={2} /></AriaButton>
+                </div>
+                {selectedIds.length >= 3 && (
+                  <>
+                    <span className="px-1 font-semibold opacity-65">Distribute</span>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      <AriaButton onPress={() => alignSelected('dist-h')} title="Distribute Horizontally" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutDistributeHorizontal size={18} stroke={2} /></AriaButton>
+                      <AriaButton onPress={() => alignSelected('dist-v')} title="Distribute Vertically" className={`h-9 rounded-xl ${hoverItem}`}><IconLayoutDistributeVertical size={18} stroke={2} /></AriaButton>
+                    </div>
+                  </>
+                )}
+              </div>
+            </AriaPopover>
+          )}
+        </>
+      )}
+
+      {/* Contextual Selection Options */}
+      {selectedIds.length > 0 && (
+        <>
+          {selectedEl && isEditableText(selectedEl) && (
+            <AriaButton
+              onPress={() => stageRef.current?.editText(selectedEl, document.activeElement instanceof HTMLElement ? document.activeElement : null)}
+              title="Edit Text"
+              aria-label="Edit text"
+              className={iconBtn}
+            >
+              <IconEdit size={20} stroke={2} />
+            </AriaButton>
+          )}
+
+          {/* Frame Auto Layout */}
+          {selectedEl && selectedEl.type === 'frame' && (() => {
+            const al: FrameAutoLayout = { ...DEFAULT_AUTO_LAYOUT, ...(selectedEl.autoLayout || {}) };
+            const alOn = Boolean(selectedEl.autoLayout?.enabled);
+            const justifyOpts: AutoLayoutJustify[] = ['start', 'center', 'end'];
+            const alignOpts: AutoLayoutAlign[] = ['start', 'center', 'end'];
+            return (
+              <AriaPopover
+                isDark={isDark}
+                title={alOn ? 'Auto Layout (Active)' : 'Frame Auto Layout'}
+                aria-label="Frame auto layout"
+                triggerClassName={`h-10 w-10 shrink-0 rounded-xl ${alOn ? activePill : hoverItem}`}
+                popoverClassName="w-64 p-3"
+                trigger={<IconLayoutBoard size={20} stroke={2} />}
+              >
+                <div className="flex flex-col gap-3 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">Auto Layout</span>
+                    <AriaToggle
+                      isSelected={alOn}
+                      onChange={() => updateFrameAutoLayout(selectedEl.id, { enabled: !alOn })}
+                      title={alOn ? 'Disable Auto Layout' : 'Enable Auto Layout'}
+                      aria-label={alOn ? 'Disable Auto Layout' : 'Enable Auto Layout'}
+                      className={`h-8 w-8 rounded-lg ${alOn ? activePill : hoverItem}`}
+                    >
+                      <IconPower size={16} stroke={2} />
+                    </AriaToggle>
+                  </div>
+
+                  {alOn && (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Direction</span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          {([
+                            ['vertical', 'Vertical Stack', <IconLayoutRows size={18} stroke={2} />],
+                            ['horizontal', 'Horizontal Row', <IconLayoutColumns size={18} stroke={2} />],
+                            ['wrap', 'Wrap Grid', <IconLayoutGrid size={18} stroke={2} />],
+                          ] as [AutoLayoutDirection, string, React.ReactNode][]).map(([dir, lbl, ic]) => (
+                            <AriaToggle
+                              key={dir}
+                              isSelected={al.direction === dir}
+                              onChange={() => updateFrameAutoLayout(selectedEl.id, { direction: dir })}
+                              title={lbl}
+                              aria-label={lbl}
+                              className={`h-9 rounded-xl ${al.direction === dir ? activePill : hoverItem}`}
+                            >
+                              {ic}
+                            </AriaToggle>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex items-start gap-3">
+                        <div className="flex flex-col gap-1">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Alignment</span>
+                          <div className={`grid grid-cols-3 gap-1 rounded-xl border p-1.5 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                            {[0, 1, 2].map((row) =>
+                              [0, 1, 2].map((col) => {
+                                const j: AutoLayoutJustify = al.direction === 'vertical' ? justifyOpts[row] : justifyOpts[col];
+                                const a: AutoLayoutAlign = al.direction === 'vertical' ? alignOpts[col] : alignOpts[row];
+                                const active = al.justify === j && al.align === a;
+                                return (
+                                  <AriaButton
+                                    key={`${row}-${col}`}
+                                    title={`Justify ${j}, Align ${a}`}
+                                    aria-label={`Justify ${j}, Align ${a}`}
+                                    onPress={() => updateFrameAutoLayout(selectedEl.id, { justify: j, align: a })}
+                                    className={`h-7 w-7 rounded-md ${active ? 'bg-[#6965db] text-white' : (isDark ? 'hover:bg-[#2b2b34]' : 'hover:bg-[#e6e6ef]')}`}
+                                  >
+                                    <span className={`h-1.5 w-1.5 rounded-full ${active ? 'bg-white' : 'bg-current opacity-50'}`} />
+                                  </AriaButton>
+                                );
+                              })
+                            )}
+                          </div>
+                        </div>
+                        <div className="flex flex-1 flex-col gap-1.5">
+                          <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Flow</span>
+                          <div className="grid grid-cols-3 gap-1.5">
+                            <AriaToggle
+                              isSelected={al.justify === 'space-between'}
+                              onChange={() => updateFrameAutoLayout(selectedEl.id, { justify: al.justify === 'space-between' ? 'start' : 'space-between' })}
+                              title="Space Between"
+                              aria-label="Space Between"
+                              className={`h-9 rounded-xl ${al.justify === 'space-between' ? activePill : hoverItem}`}
+                            >
+                              <IconSpace size={18} stroke={2} />
+                            </AriaToggle>
+                            <AriaToggle
+                              isSelected={al.align === 'stretch'}
+                              onChange={() => updateFrameAutoLayout(selectedEl.id, { align: al.align === 'stretch' ? 'start' : 'stretch' })}
+                              title="Stretch Cross Axis"
+                              aria-label="Stretch Cross Axis"
+                              className={`h-9 rounded-xl ${al.align === 'stretch' ? activePill : hoverItem}`}
+                            >
+                              <IconArrowsMaximize size={18} stroke={2} />
+                            </AriaToggle>
+                            <AriaToggle
+                              isSelected={al.sizing === 'hug'}
+                              onChange={() => updateFrameAutoLayout(selectedEl.id, { sizing: al.sizing === 'hug' ? 'fixed' : 'hug' })}
+                              title={al.sizing === 'hug' ? 'Sizing: Hug Contents' : 'Sizing: Fixed'}
+                              aria-label={al.sizing === 'hug' ? 'Hug Contents' : 'Fixed Size'}
+                              className={`h-9 rounded-xl ${al.sizing === 'hug' ? activePill : hoverItem}`}
+                            >
+                              <IconArrowsMinimize size={18} stroke={2} />
+                            </AriaToggle>
+                          </div>
+                        </div>
+                      </div>
+
+                      {([
+                        { label: 'Gap', val: al.gap, key: 'gap' as const },
+                        { label: 'Padding', val: al.padding, key: 'padding' as const },
+                      ]).map((sp) => (
+                        <div key={sp.key} className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between font-semibold opacity-70">
+                            <span>{sp.label}</span>
+                            <div className="flex items-center gap-1">
+                              <AriaButton
+                                onPress={() => updateFrameAutoLayout(selectedEl.id, { [sp.key]: Math.max(0, sp.val - 4) })}
+                                title={`Decrease ${sp.label.toLowerCase()}`}
+                                aria-label={`Decrease ${sp.label.toLowerCase()}`}
+                                className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                              >
+                                <IconMinus size={14} stroke={2} />
+                              </AriaButton>
+                              <span className="min-w-[34px] text-center font-mono">{sp.val}px</span>
+                              <AriaButton
+                                onPress={() => updateFrameAutoLayout(selectedEl.id, { [sp.key]: Math.min(64, sp.val + 4) })}
+                                title={`Increase ${sp.label.toLowerCase()}`}
+                                aria-label={`Increase ${sp.label.toLowerCase()}`}
+                                className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                              >
+                                <IconPlus size={14} stroke={2} />
+                              </AriaButton>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-5 gap-1">
+                            {[0, 8, 12, 16, 24].map((v) => (
+                              <AriaToggle
+                                key={v}
+                                isSelected={sp.val === v}
+                                onChange={() => updateFrameAutoLayout(selectedEl.id, { [sp.key]: v })}
+                                title={`${sp.label} ${v}px`}
+                                aria-label={`${sp.label} ${v}px`}
+                                className={`h-7 rounded-lg font-mono text-[10px] font-semibold ${sp.val === v ? activePill : hoverItem}`}
+                              >
+                                {v}
+                              </AriaToggle>
+                            ))}
+                          </div>
+                        </div>
+                      ))}
+                    </>
+                  )}
+                </div>
+              </AriaPopover>
+            );
+          })()}
+
+          {/* Child Layout */}
+          {selectedEl && parentAutoFrame && (() => {
+            const pos: ChildLayoutPosition = selectedEl.layoutPosition ?? 'flow';
+            const alignSelf: ChildAlignSelf = selectedEl.alignSelf || 'auto';
+            const fillGrow = Boolean(selectedEl.flexGrow && selectedEl.flexGrow > 0);
+            return (
+              <AriaPopover
+                isDark={isDark}
+                title="Child Layout & Position"
+                aria-label="Child layout and position"
+                triggerClassName={`h-10 w-10 shrink-0 rounded-xl ${pos === 'absolute' ? activePill : hoverItem}`}
+                popoverClassName="w-60 p-3"
+                trigger={<IconBoxAlignTopLeft size={20} stroke={2} />}
+              >
+                <div className="flex flex-col gap-3 text-[11px]">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold">Child Layout</span>
+                    <span className="truncate text-[10px] opacity-60">{parentAutoFrame.text || 'Frame'}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Position</span>
+                      <div className="grid grid-cols-2 gap-1">
+                        {([
+                          ['flow', 'Auto Flow', <IconLayoutRows size={17} stroke={2} />],
+                          ['absolute', 'Absolute', <IconPin size={17} stroke={2} />],
+                        ] as [ChildLayoutPosition, string, React.ReactNode][]).map(([m, lbl, ic]) => (
+                          <AriaToggle
+                            key={m}
+                            isSelected={pos === m}
+                            onChange={() => updateChildLayout(selectedEl.id, { layoutPosition: m })}
+                            title={lbl}
+                            aria-label={lbl}
+                            className={`h-9 rounded-xl ${pos === m ? activePill : hoverItem}`}
+                          >
+                            {ic}
+                          </AriaToggle>
+                        ))}
+                      </div>
+                    </div>
+                    {pos === 'flow' && (
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Sizing</span>
+                        <div className="grid grid-cols-2 gap-1">
+                          <AriaToggle
+                            isSelected={!fillGrow}
+                            onChange={() => updateChildLayout(selectedEl.id, { flexGrow: 0 })}
+                            title="Fixed Size"
+                            aria-label="Fixed Size"
+                            className={`h-9 rounded-xl ${!fillGrow ? activePill : hoverItem}`}
+                          >
+                            <IconDimensions size={17} stroke={2} />
+                          </AriaToggle>
+                          <AriaToggle
+                            isSelected={fillGrow}
+                            onChange={() => updateChildLayout(selectedEl.id, { flexGrow: 1 })}
+                            title="Fill Container"
+                            aria-label="Fill Container"
+                            className={`h-9 rounded-xl ${fillGrow ? activePill : hoverItem}`}
+                          >
+                            <IconArrowsMaximize size={17} stroke={2} />
+                          </AriaToggle>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {pos === 'flow' && (
+                    <>
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Align Self</span>
+                        <div className="grid grid-cols-5 gap-1">
+                          {([
+                            ['auto', 'Auto', <IconWand size={16} stroke={2} />],
+                            ['start', 'Start', <IconLayoutAlignTop size={16} stroke={2} />],
+                            ['center', 'Middle', <IconLayoutAlignMiddle size={16} stroke={2} />],
+                            ['end', 'End', <IconLayoutAlignBottom size={16} stroke={2} />],
+                            ['stretch', 'Stretch', <IconArrowsVertical size={16} stroke={2} />],
+                          ] as [ChildAlignSelf, string, React.ReactNode][]).map(([a, lbl, ic]) => (
+                            <AriaToggle
+                              key={a}
+                              isSelected={alignSelf === a}
+                              onChange={() => updateChildLayout(selectedEl.id, { alignSelf: a })}
+                              title={lbl}
+                              aria-label={lbl}
+                              className={`h-9 rounded-xl ${alignSelf === a ? activePill : hoverItem}`}
+                            >
+                              {ic}
+                            </AriaToggle>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex flex-col gap-1">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Order & Detach</span>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <AriaButton
+                            onPress={() => reorderSelectedChild(selectedEl.id, -1)}
+                            title="Move Earlier"
+                            aria-label="Move Earlier"
+                            className={`h-9 rounded-xl ${hoverItem}`}
+                          >
+                            <IconArrowUp size={17} stroke={2} />
+                          </AriaButton>
+                          <AriaButton
+                            onPress={() => reorderSelectedChild(selectedEl.id, 1)}
+                            title="Move Later"
+                            aria-label="Move Later"
+                            className={`h-9 rounded-xl ${hoverItem}`}
+                          >
+                            <IconArrowDown size={17} stroke={2} />
+                          </AriaButton>
+                          <AriaButton
+                            onPress={() => updateChildLayout(selectedEl.id, { detach: true })}
+                            title="Detach from Frame"
+                            aria-label="Detach from Frame"
+                            className="h-9 rounded-xl text-rose-500 hover:bg-rose-500/10"
+                          >
+                            <IconLinkOff size={17} stroke={2} />
+                          </AriaButton>
+                        </div>
+                      </div>
+                    </>
+                  )}
+
+                  {pos === 'absolute' && (
+                    <AriaButton
+                      onPress={() => updateChildLayout(selectedEl.id, { detach: true })}
+                      title="Detach from Frame"
+                      aria-label="Detach from Frame"
+                      className="h-9 w-full gap-1.5 rounded-xl border border-rose-500/30 text-rose-500 hover:bg-rose-500/10"
+                    >
+                      <IconLinkOff size={16} stroke={2} />
+                    </AriaButton>
+                  )}
+                </div>
+              </AriaPopover>
+            );
+          })()}
+
+          {/* Dimensions & Label */}
+          {canMeasure && (
+            <AriaPopover
+              isDark={isDark}
+              title="Dimensions & Label"
+              aria-label="Dimensions and label"
+              triggerClassName={iconBtn}
+              popoverClassName="w-64 p-3"
+              trigger={<IconDimensions size={20} stroke={2} />}
+            >
+              <div className="flex flex-col gap-2.5 text-[11px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold opacity-70">Dimensions</span>
+                  <span className={`rounded-md px-2 py-0.5 text-[10px] font-bold uppercase ${isDark ? 'bg-[#34343f] text-slate-200' : 'bg-[#f1f1f6] text-slate-700'}`}>{selectedEl!.type.replace('wf-', '')}</span>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <label className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                    <IconArrowsHorizontal size={14} stroke={2} className="shrink-0 opacity-55" />
+                    <input
+                      aria-label="Width"
+                      type="number"
+                      value={Math.round(selectedEl!.w)}
+                      onChange={(e) => {
+                        const next = cloneElements(useBoardStore.getState().elements);
+                        const el = next.find((item) => item.id === selectedEl!.id);
+                        if (!el || el.locked) return;
+                        el.w = Math.max(20, Number(e.target.value) || 20);
+                        applyAutoLayout(next);
+                        store.setElements(next, false);
+                      }}
+                      onBlur={() => store.commitHistory()}
+                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                    />
+                  </label>
+                  <label className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                    <IconArrowsVertical size={14} stroke={2} className="shrink-0 opacity-55" />
+                    <input
+                      aria-label="Height"
+                      type="number"
+                      value={Math.round(selectedEl!.h)}
+                      onChange={(e) => {
+                        const next = cloneElements(useBoardStore.getState().elements);
+                        const el = next.find((item) => item.id === selectedEl!.id);
+                        if (!el || el.locked) return;
+                        el.h = Math.max(20, Number(e.target.value) || 20);
+                        applyAutoLayout(next);
+                        store.setElements(next, false);
+                      }}
+                      onBlur={() => store.commitHistory()}
+                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                    />
+                  </label>
+                </div>
+                {isEditableText(selectedEl!) && (
+                  <textarea
+                    rows={2}
+                    placeholder="Label (use | for tabs/cols)"
+                    value={selectedEl!.text || ''}
+                    onChange={(e) => store.setElements(useBoardStore.getState().elements.map((el) => (el.id === selectedEl!.id ? { ...el, text: e.target.value } : el)), false)}
+                    onBlur={() => store.commitHistory()}
+                    style={{ fontFamily: selectedEl!.fontFamily || activeFontFamily }}
+                    className={`rounded-lg border px-2.5 py-1.5 text-sm outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-white text-slate-900'}`}
+                  />
+                )}
+              </div>
+            </AriaPopover>
+          )}
+
+          <div className={`mx-1 h-6 w-px shrink-0 ${divider}`} />
+
+          {/* Direct Element Actions: Lock, Duplicate, Bring to Front, Send to Back, Delete */}
+          {(() => {
+            const selSet = new Set(selectedIds);
+            const selList = selectedElsForGrp;
+            const allLocked = selList.length > 0 && selList.every((e) => e.locked);
+            return (
+              <>
+                <AriaToggle
+                  isSelected={allLocked}
+                  onChange={() => store.setElements(useBoardStore.getState().elements.map((e) => (selSet.has(e.id) ? { ...e, locked: !allLocked } : e)), true)}
+                  title={allLocked ? 'Unlock' : 'Lock'}
+                  aria-label={allLocked ? 'Unlock selected' : 'Lock selected'}
+                  className={`h-10 w-10 shrink-0 rounded-xl ${allLocked ? activePill : hoverItem}`}
+                >
+                  {allLocked ? <IconLock size={20} stroke={2} /> : <IconLockOpen size={20} stroke={2} />}
+                </AriaToggle>
+                <AriaButton
+                  onPress={() => {
+                    const copies = duplicateElements(selList);
+                    store.setElements([...useBoardStore.getState().elements, ...copies], true);
+                    store.setSelectedIds(copies.map((c) => c.id));
+                  }}
+                  title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate'}
+                  aria-label={selectedIds.length > 1 ? `Duplicate ${selectedIds.length} selected elements` : 'Duplicate element'}
+                  className={iconBtn}
+                >
+                  <IconCopy size={20} stroke={2} />
+                </AriaButton>
+                <AriaButton
+                  onPress={() => store.setElements([...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList], true)}
+                  title="Bring to front"
+                  aria-label="Bring to front"
+                  className={iconBtn}
+                >
+                  <IconArrowUp size={20} stroke={2} />
+                </AriaButton>
+                <AriaButton
+                  onPress={() => store.setElements([...selList, ...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id))], true)}
+                  title="Send to back"
+                  aria-label="Send to back"
+                  className={iconBtn}
+                >
+                  <IconArrowDown size={20} stroke={2} />
+                </AriaButton>
+              </>
+            );
+          })()}
+
+          <AriaButton
+            onPress={() => {
+              const count = removeElements(new Set(selectedIds));
+              if (count > 1) notify(`Deleted ${count} elements`);
+            }}
+            isDisabled={selectedElsForGrp.every((el) => el.locked)}
+            title={selectedIds.length > 1 ? `Delete ${selectedIds.length} selected elements` : 'Delete element'}
+            aria-label={selectedIds.length > 1 ? `Delete ${selectedIds.length} selected elements` : 'Delete element'}
+            className="h-10 w-10 shrink-0 rounded-xl text-rose-500 hover:bg-rose-500/10"
+          >
+            <IconTrash size={20} stroke={2} />
+          </AriaButton>
+        </>
+      )}
+    </AriaToolbar>
+  );
+});

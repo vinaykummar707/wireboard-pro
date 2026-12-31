@@ -8,7 +8,7 @@ const VIEW = 'view';
 
 type DocumentRecord = Omit<PersistedBoard, 'pages' | 'activePageId'> & {
   revision: string;
-  pages: { id: string; name: string }[];
+  pages: { id: string; name: string; background?: string }[];
 };
 type ViewRecord = BoardView & { revision: string; token: string };
 type StoredBoard = {
@@ -121,7 +121,7 @@ export function createIndexedBoardStorage(factory: () => IDBFactory = () => inde
           metadata.put({
             ...settings,
             revision: token,
-            pages: pages.map(({ id, name }) => ({ id, name })),
+            pages: pages.map(({ id, name, background }) => ({ id, name, ...(background ? { background } : {}) })),
           } satisfies DocumentRecord, DOCUMENT);
           metadata.put({ ...getBoardView(board), activePageId, revision: token, token } satisfies ViewRecord, VIEW);
           written = true;

@@ -2,6 +2,7 @@ import { makeEl } from '../data/templates';
 import type { CanvasElement, ThemeMode } from '../types/canvas';
 import { getBounds } from './geometry';
 import { drawElement } from './renderer';
+import { drawMidFiWireframe } from './renderMidFiWireframe';
 import { SvgDrawingContext, svgTag } from './svgDrawingContext';
 
 function tone(node: Element, key: 'fill' | 'stroke') {
@@ -16,7 +17,7 @@ export function ungroupWireframe(el: CanvasElement, theme: ThemeMode, font: stri
   if (el.locked || typeof document === 'undefined') return [];
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) return [];
-  const context = new SvgDrawingContext(metrics, sketchMode);
+  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
   drawElement(context, { ...el, hidden: false }, null, theme, font);
   const { definitions, body } = context.finish();
   const markup = svgTag('svg', { xmlns: 'http://www.w3.org/2000/svg', width: 0, height: 0 }, definitions + svgTag('g', {}, body));

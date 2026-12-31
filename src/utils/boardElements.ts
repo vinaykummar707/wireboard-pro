@@ -3,11 +3,22 @@ import type { CanvasElement } from '../types/canvas';
 import { applyAutoLayout, getDescendantIds } from './autoLayout';
 import { syncBoundConnectors } from './geometry';
 
+export function cloneElement(element: CanvasElement): CanvasElement {
+  return { ...element, points: element.points?.map((point) => ({ ...point })) };
+}
+
 export function cloneElements(elements: CanvasElement[]): CanvasElement[] {
-  return elements.map((el) => ({
-    ...el,
-    points: el.points?.map((point) => ({ ...point })),
-  }));
+  return elements.map(cloneElement);
+}
+
+export function cloneLayoutDraft(elements: CanvasElement[], editedIds?: ReadonlySet<string>): CanvasElement[] {
+  return elements.map((element) => {
+    // Layout may write flow children, descendants translated by a frame,
+    // dangling parent links, and endpoints bound to any reflowed element.
+    const layoutMayEdit = element.parentFrameId || element.startBind || element.endBind ||
+      (element.type === 'frame' && element.autoLayout?.enabled);
+    return layoutMayEdit || editedIds?.has(element.id) ? cloneElement(element) : element;
+  });
 }
 
 export function detachFromFrame(el: CanvasElement) {
@@ -20,7 +31,7 @@ export function detachFromFrame(el: CanvasElement) {
 export function deleteElements(elements: CanvasElement[], ids: Set<string>): CanvasElement[] {
   const removed = new Set(elements.filter((el) => ids.has(el.id) && !el.locked).map((el) => el.id));
   if (removed.size === 0) return elements;
-  const remaining = cloneElements(elements.filter((el) => !removed.has(el.id)));
+  const remaining = cloneLayoutDraft(elements.filter((el) => !removed.has(el.id)));
   for (const el of remaining) {
     if (el.parentFrameId && removed.has(el.parentFrameId)) detachFromFrame(el);
   }

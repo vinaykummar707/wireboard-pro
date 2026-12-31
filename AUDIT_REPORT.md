@@ -8,20 +8,20 @@
 
 ## Implementation status
 
-The audit findings and benchmark numbers below describe the original checkout. This table tracks the P0 and P1 fixes and the remaining work.
+The audit findings and benchmark numbers below describe the original checkout. This table tracks implementation across P0, P1, and P2.
 
 | Finding | Status | Implemented or still open |
 |---|---|---|
 | F-01 · Build and editor regressions | ✅ Fixed | Corrected the Auto Layout insertion indicator and drop arguments, restored flow-child controls, aligned the flex-grow and slider types, added accessible Gap/Padding controls with end-of-adjustment undo commits, and fixed Command Palette widget insertion. Added a CI workflow for type-check, build, and browser tests. |
-| F-02 · Save reliability, history, and serialization | 🟡 Serialization costs reduced | Camera changes and page navigation write a small revision-linked view record. Document saves reuse the encoded elements of unchanged pages. The per-page 60-entry undo/redo history uses shared immutable element snapshots without JSON conversion. Legacy boards remain readable, and page-hide flush and failed-write retry still work. Document edits still write one atomic board value to localStorage. Larger-board storage beyond the browser quota remains open. |
+| F-02 · Save reliability, history, and serialization | ✅ Fixed | IndexedDB stores page elements separately from the board manifest and viewport data. Document writes commit together and reuse unchanged page records. Startup migrates legacy saves once and leaves the original copy intact. The shared 60-entry per-page undo history stays in memory. Failed writes can be retried, and a bounded tab-local checkpoint can recover small pending edits after reload. |
 | F-03 · SVG fidelity and wireframe ungrouping | ✅ Fixed | SVG exports visible active-page content via the shared drawing routines. Ungroup uses the same widget drawing routines to create editable vector shapes and text, retaining the original layout footprint and connector anchor through an invisible frame. Parts survive save, reload, and SVG export. Fonts use family references and fallbacks, and SVG shadow filters approximate Canvas shadows. Decomposed parts retain the appearance of the theme and sketch settings at the time of ungrouping. |
-| F-04 · Delete, duplicate, and connector integrity | ✅ Fixed | Keyboard, toolbar, Layers, and eraser deletion use a shared lock-aware operation. Deletion detaches children and clears missing connector bindings. Duplication offsets both endpoints, remaps copied frame/group/connector relationships, and detaches links to items outside the copied selection. |
-| F-05 · Large-board interaction costs | 🟡 Profiled bottlenecks fixed | Indexed Auto Layout child and descendant lookups, coalesced drag and resize previews, cached stable geometry and alignment targets, and removed idle canvas callbacks. Connector anchor search and viewport culling still scan the board. |
-| F-06 · State ownership, subscriptions, and image cache | 🟡 Subscriptions and cache addressed | The editor selects the fields it renders. Camera updates reach the canvas without a root React subscription. Undo/redo controls subscribe to availability, and the zoom readout subscribes to rounded zoom. The per-canvas image cache retains up to 64 entries and 64 MiB of estimated decoded pixels, evicts least-recently-used entries, and prunes sources outside the active page or hidden from view. Full canvas/chrome extraction and the remaining renderer flags remain open. |
+| F-04 · Delete, duplicate, and connector integrity | ✅ Fixed | Keyboard, toolbar, Layers, and eraser deletion use a shared lock-aware operation. Drag-to-erase previews the sweep and commits one undoable deletion. Deletion detaches children and clears missing connector bindings. Duplication offsets both endpoints, remaps copied frame/group/connector relationships, and detaches links to items outside the copied selection. |
+| F-05 · Large-board interaction costs | 🟡 Profiled bottlenecks fixed | Indexed Auto Layout child and descendant lookups, coalesced drag and resize previews, cached stable geometry and alignment targets, removed idle canvas callbacks, and moved live freehand ink onto a separate canvas. Move and resize drafts share untouched objects. Connector snapping uses a spatial index and runs once per frame. Viewport culling still scans the board. |
+| F-06 · State ownership, subscriptions, and image cache | ✅ Fixed | CanvasStage owns rendering, gesture drafts, text editing, viewport input, and the bounded image cache. Editor panels call the stage through a small imperative API. Drawing options belong to each canvas, SVG, or ungrouping context. Camera movement updates the canvas directly. The inspector subscribes to selected elements and their Auto Layout parent. Layers uses a virtualized, memoized list. The app shell no longer subscribes to page contents or selection. |
 | F-07 · Gesture cancellation, inline Escape, and Fit Content | ✅ Fixed | Pointer cancellation, lost capture, and Escape discard drafts. Pinching cancels an in-flight draw. Inline text can be canceled with Escape, and Fit Content excludes hidden elements. |
-| F-08 · Documented features and backup restore | 🟡 Partially fixed | Versioned JSON round-trips all pages, embedded assets, cameras, active page, and saved board settings. Restore supports older single-page downloads, validates files before confirmation, and starts fresh undo history. PNG, minimap, and tool discoverability remain open. |
+| F-08 · Documented features and backup restore | ✅ Fixed | Full-board JSON backup and restore supports legacy downloads. Current-page 2× PNG export, an interactive corner minimap, and separate Line and Freehand Pen Arrow tools are available. The README and starter templates describe the shipped controls. |
 | F-09 · Accessibility and focus | ✅ Implemented | The named canvas region provides keyboard pan, nudge, and separate zoom controls. Layers provides keyboard browsing, selection, editing, and named row actions. The command palette supports arrow navigation and Enter. Inline editing is anchored to the element and returns focus on keyboard completion or cancellation. Browser magnification remains available, and the Layers panel and zoom controls fit a 320 px viewport. Chrome verified keyboard behavior and accessible names. A dedicated screen-reader session and physical touch-device testing have not been run. |
-| F-10 · Startup bundle and fonts | ⬜ Open | The production bundle still triggers Vite’s 500 kB chunk-size warning. Bundle and font work remain open. |
+| F-10 · Startup bundle and fonts | 🟡 Reduced; size target open | Removed the duplicate font stylesheet and the unused Lucide package. Deferred the wireframe catalog, mid-fi renderer, export and ungroup code, and minimap. The startup JavaScript dropped to 618.84 kB (188.08 kB gzip). Vite’s 500 kB warning still applies. |
 | F-11 · Saved-board hydration | ✅ Fixed | Validates pages, elements, camera, and relationships. Loads valid content from mixed payloads, normalizes legacy data, and surfaces recovery warnings. Startup leaves existing storage intact until a save is triggered by an edit or preference change. |
 
 ### P0 verification
@@ -80,6 +80,85 @@ An idle 5,000-element board went from **61 to 0 canvas animation callbacks** in 
 - [x] Remove the whole-store editor subscription. Isolate camera painting, zoom display, and undo/redo availability.
 - [x] Bound strong image retention by count and estimated decoded bytes. Allow weak reuse for overflow images, prune unused active-page sources, and clear the cache on unmount.
 - [x] `npm run lint` and `npm run build` passed. All 28 Playwright cases passed, including camera-only navigation without a board rewrite, image redraw after page switching, and storage failure recovery.
+
+---
+
+### P1 IndexedDB and canvas separation verification
+
+- [x] Migrate legacy localStorage boards into IndexedDB before mounting the editor. Keep the original localStorage data available as a recovery copy.
+- [x] Persist document metadata and changed page records in one transaction. Save camera and page navigation separately. Verify a board larger than 6 MiB can be restored and reloaded.
+- [x] Keep failed writes retryable. Replay a small tab-local checkpoint if the final IndexedDB transaction cannot finish before reload.
+- [x] Separate canvas gestures, rendering, image caching, and inline editing into CanvasStage. Keep the editor’s controls and panels in App.
+- [x] Remove shared mutable renderer flags. Canvas, SVG export, and ungrouping each use their own drawing options.
+- [x] `npm run lint`, `npm run build`, and the seven browser-independent tests passed.
+- [x] All 30 Playwright tests passed against the current production build, including legacy migration, page-level writes, reload of a 6 MiB board, interrupted-save recovery, and independent renderer options. The resize profiler also completed both IndexedDB-backed smoke fixtures at 1,500 and 5,000 elements.
+
+IndexedDB still uses the browser’s origin quota. The tab-local checkpoint is capped at 750,000 serialized characters for small outstanding writes and applies within the same tab. Larger pending writes rely on the IndexedDB transaction completing.
+
+---
+
+### P2 startup and documented workflow verification
+
+- [x] Load one Google Fonts stylesheet and repaint the canvas when fonts finish loading.
+- [x] Defer the full wireframe catalog and thumbnails while keeping names available to Layers and the command palette. Load mid-fi drawing routines when a mid-fi element becomes visible. Load SVG, PNG, ungrouping, and the minimap on demand. Remove the unused Lucide package and its lockfile entries.
+- [x] Download visible content from the active page as a 2× PNG with the page background. Limit exports to 8,192 pixels per edge and 16,777,216 pixels total. Keep the export dialog open with an SVG option when a page is too large.
+- [x] Provide an opt-in minimap under board utilities. Click to recenter, or use the arrow keys and Enter when the map has focus. The toggle applies to the current session.
+- [x] Expose Line (L) and Freehand Pen Arrow (Shift+P) in the toolbar. Keep K for the laser pointer. Update the README and the starter templates.
+- [x] Pass `npm run lint`, `npm run build`, and all 35 Playwright tests against the production build. Five new cases cover deferred requests and the single font stylesheet, PNG dimensions and pixels, oversized PNG errors, minimap keyboard navigation, and both drawing tools.
+- [ ] Reach the original 500 kB entry chunk target. The P2 baseline was 671.49 kB (201.94 kB gzip). The production build now emits 618.84 kB (188.08 kB gzip), a reduction of 52.65 kB before gzip and 13.86 kB after gzip.
+
+The optional offline pnpm lockfile validation could not complete because the local package mirror lacked Tabler metadata required for its supply-chain checks.
+
+---
+
+### Pen, live ink, and editor rendering verification
+
+- [x] Give pen input priority during a gesture. Ignore touch contacts during pen use, let a pen take over a touch draft, and reserve pinch for two touch contacts.
+- [x] Add an opt-in **Pen-only drawing** toggle in board utilities. A finger pans and two fingers pinch while the pen uses the selected tool. The toggle applies to the current session.
+- [x] Render live Pen, Freehand Pen Arrow, and Highlighter strokes on a transparent canvas. Preserve coalesced samples when available, filter samples in screen space, and commit one stroke on release with its final sample. Cancellation clears the preview.
+- [x] Scope the inspector to selected elements, their relevant Auto Layout parent, and tool defaults. Keep the app shell independent of board content, and subscribe to page details only while the page menu is open.
+- [x] Virtualize Layers and memoize its rows. Keep the active row mounted for focus restoration and preserve keyboard traversal, selection, and row actions.
+- [x] Pass `npm run lint`, `npm run build`, and all 39 Playwright tests. New coverage includes pen and touch arbitration in both orders, coalesced input and overlay cleanup, the Pen-only navigation toggle, and focus across virtualized Layers.
+
+[The ink profiler](scripts/profile-ink.mjs) used the saved pre-change production build and the final production build in headless Chrome 159 on Apple M3 at 1,100 × 760 CSS pixels and DPR 2. Each fixture started with 5,000 visible elements, including 1,000 committed freehand strokes. Each condition sampled five 12-move strokes using the Pen tool and verified all five strokes saved. Run `WIREBOARD_CHROME_CHANNEL=chrome node scripts/profile-ink.mjs` after building. Pass a saved build directory as the first argument to profile that build.
+
+| Metric | Layers closed, before → after | Layers open, before → after |
+|---|---:|---:|
+| Main canvas paints during each stroke | 12 → 0 | 12 → 0 |
+| Live ink canvas paints during each stroke | 0 → 12 | 0 → 12 |
+| Mounted layer rows at start | 0 → 0 | 5,000 → 22 |
+| React root commits from stroke release to the second animation frame | 2 → 1 | 2 → 1 |
+| Median stroke release to second animation frame | 32 → 28 ms | 108 → 29 ms |
+
+The idle and nested resize smoke profiles also passed. The idle board scheduled zero canvas callbacks, and both nested resize fixtures recorded a 16.7 ms p95 frame interval.
+
+The timing is a scripted mouse-input comparison, and the mixed pen and touch tests use simulated events. Physical pen latency and palm rejection still need device testing. Real stylus pressure and tilt are outside this change.
+
+---
+
+### Pointer-down, connector snapping, and drag-to-erase verification
+
+- [x] Defer move and resize drafts until movement starts. Clone moving elements and their connector dependents, or the objects Auto Layout may modify during resize. A click without movement creates no geometry draft. Undo retains the original point data.
+- [x] Index eligible connector anchors by world position, coalesce connector moves into one lookup per frame, and flush the last position on release. A bounds-filtered scan handles the initial press when the index is cold. Anchor snapping retains its zoom-adjusted radius and topmost tie order.
+- [x] Preview erasing as the pointer crosses objects, including crossings between sparse samples and the final release sample. Commit the entire sweep in one undo step. Locked and hidden elements remain protected. Canceling restores the previewed objects and creates no undo entry.
+- [x] Verify that loaded connector-to-connector bindings follow a moved target and that erasing a target clears its connector bindings. Verify endpoint resizing, cancellation, and undo.
+- [x] Pass the TypeScript check, production build, and all 43 Playwright tests.
+- [x] Rerun the nested Auto Layout resize smoke profile. Both fixtures held a 16.7 ms p95 frame interval. Paint callback p95 was 2.0 ms at 1,500 elements and 4.2 ms at 5,000 elements.
+
+[The gesture profiler](scripts/profile-gestures.mjs) compared the saved pre-change production build and the final build in headless Chrome 159 on an Apple M3 at 1,100 × 760 CSS pixels and DPR 2. The selection fixture has 5,000 offscreen objects, including 1,000 strokes of 120 points each, and one visible drag target. The connector and eraser fixtures use 5,000 offscreen boxes with visible test targets. The harness checks saved coordinates, connector bindings, and erase counts. Run `WIREBOARD_CHROME_CHANNEL=chrome WIREBOARD_EXPECT_SWEEP=1 node scripts/profile-gestures.mjs` after building. The optional path argument accepts a previous build directory. Omit `WIREBOARD_EXPECT_SWEEP` to profile the old click-only eraser.
+
+| Measurement | Before | After |
+|---|---:|---:|
+| Selection pointer-down dispatch, p50 / p95 | 1.6 / 5.9 ms | 0.1 / 3.8 ms |
+| Selection drag paint callback, p95 | 2.5 ms | 2.1 ms |
+| Connector pointer-down dispatch, one press | 2.1 ms | 0.9 ms |
+| Connector move dispatch, p95 across 96 events | 1.1 ms | 0.1 ms |
+| Connector paint callback, p95 | 0.4 ms | 1.1 ms |
+| Connector release dispatch, one release | 3.3 ms | 6.2 ms |
+| Eraser pointer-down / release dispatch, one sweep | 2.5 / 8.1 ms | 0.6 / 4.2 ms |
+| Elements erased by the same sparse sweep | 1 of 9 | 9 of 9 |
+
+Connector lookup now runs in the frame callback. The measured connector paint and release times rose even as move dispatch fell. These timings measure browser-side work from scripted input. The eraser also passed a simulated pen test. Physical device timing and eraser feel still need stylus testing.
 
 ---
 

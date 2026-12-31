@@ -20,7 +20,16 @@ export function makeEl(type: string, props: Partial<CanvasElement>): CanvasEleme
   };
 }
 
-export function buildTemplate(name: 'mobile' | 'tablet' | 'web' | 'ecosystem'): CanvasElement[] {
+export const STARTER_FLOWS = [
+  { id: 'mobile', title: 'Mobile Flow', description: 'iPhone screens & connectors', command: 'Mobile Onboarding Flow' },
+  { id: 'tablet', title: 'Tablet Dashboard', description: 'Landscape workspace & KPIs', command: 'Tablet Workspace Flow' },
+  { id: 'web', title: 'Web App', description: 'Browser window & navigation', command: 'Web SaaS Dashboard' },
+  { id: 'ecosystem', title: 'Cross-Device', description: 'Phone, tablet & desktop flow', command: 'Multi-Device Ecosystem' },
+] as const;
+
+export type StarterFlow = (typeof STARTER_FLOWS)[number];
+
+export function buildTemplate(name: StarterFlow['id']): CanvasElement[] {
   if (name === 'mobile') {
     return [
       makeEl('text', { x: 40, y: 8, w: 340, h: 36, text: 'Mobile Onboarding Flow', stroke: '#4f46e5', fontSize: 22 }),
@@ -46,8 +55,8 @@ export function buildTemplate(name: 'mobile' | 'tablet' | 'web' | 'ecosystem'): 
       makeEl('wf-linechart', { x: 458, y: 298, w: 248, h: 118, text: 'Engagement Trend' }),
       makeEl('wf-avatar', { x: 458, y: 430, w: 248, h: 56, text: 'Maya Chen\nUpdated 4m ago' }),
       makeEl('wf-tabbar', { x: 456, y: 548, w: 252, h: 48, text: 'Home | Search | Profile' }),
-      makeEl('callout', { x: 754, y: 116, w: 184, h: 92, fill: '#e0e7ff', stroke: '#4f46e5', strokeStyle: 'dashed', text: 'Try the dashed\npen-arrow tool (K)!' }),
-      makeEl('sticky', { x: 754, y: 236, w: 192, h: 164, fill: '#fef08a', stroke: '#854d0e', text: 'Pro Tips:\n• Pinch or Ctrl+Scroll\n  to zoom smoothly\n• Lock frames so you\n  sketch inside them\n• Export PNG / SVG' }),
+      makeEl('callout', { x: 754, y: 116, w: 184, h: 92, fill: '#e0e7ff', stroke: '#4f46e5', strokeStyle: 'dashed', text: 'Try the dashed\npen-arrow (Shift+P)!' }),
+      makeEl('sticky', { x: 754, y: 236, w: 192, h: 164, fill: '#fef08a', stroke: '#854d0e', text: 'Pro Tips:\n• Pinch or use + / −\n  to zoom the canvas\n• Lock frames so you\n  sketch inside them\n• Export PNG / SVG' }),
     ];
   }
   if (name === 'tablet') {

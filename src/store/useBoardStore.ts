@@ -133,6 +133,7 @@ interface BoardStore {
   snapToGrid: boolean;
   sketchMode: boolean;
   showMinimap: boolean;
+  penOnlyDrawing: boolean;
   tool: ToolType;
   camera: Camera;
   elements: CanvasElement[];
@@ -154,6 +155,7 @@ interface BoardStore {
   toggleSnap: () => void;
   toggleSketchMode: () => void;
   toggleMinimap: () => void;
+  togglePenOnlyDrawing: () => void;
   setTool: (tool: ToolType) => void;
   setCamera: (cam: Camera, persist?: boolean) => void;
   setSelectedIds: (ids: string[]) => void;
@@ -164,7 +166,7 @@ interface BoardStore {
   redo: () => void;
   loadTemplate: (name: 'mobile' | 'tablet' | 'web' | 'ecosystem') => void;
   clearBoard: () => void;
-  addPage: (name?: string) => void;
+  addPage: (name?: string, elements?: CanvasElement[]) => void;
   switchPage: (id: string) => void;
   renamePage: (id: string, name: string) => void;
   deletePage: (id: string) => void;
@@ -225,7 +227,8 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
   pageBackground: undefined,
   snapToGrid: false,
   sketchMode: false,
-  showMinimap: true,
+  showMinimap: false,
+  penOnlyDrawing: false,
   tool: 'select',
   camera: defaultPage.camera,
   elements: defaultPage.elements,
@@ -277,6 +280,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
   toggleSnap: () => { set((s) => ({ snapToGrid: !s.snapToGrid })); scheduleSave(); },
   toggleSketchMode: () => { set((s) => ({ sketchMode: !s.sketchMode })); scheduleSave(); },
   toggleMinimap: () => set((s) => ({ showMinimap: !s.showMinimap })),
+  togglePenOnlyDrawing: () => set((s) => ({ penOnlyDrawing: !s.penOnlyDrawing })),
   setTool: (tool) => set({ tool }),
   setCamera: (camera, persist = true) => {
     const previous = get().camera;
@@ -351,7 +355,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     current.setSelectedIds([]);
   },
 
-  addPage: (name) => {
+  addPage: (name, elements = []) => {
     const current = get();
     const { pages: synced } = getBoardDocument(current);
     inactiveHistories.set(current.activePageId, historyWithCurrent(current));
@@ -360,17 +364,17 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     const newPage: BoardPage = {
       id,
       name: name || `Page ${synced.length + 1}`,
-      elements: [],
+      elements,
       camera: { x: 0, y: 0, zoom: 1 },
     };
     set({
       pages: [...synced, newPage],
       activePageId: id,
-      elements: [],
+      elements,
       camera: newPage.camera,
       pageBackground: undefined,
       selectedIds: [],
-      history: [[]],
+      history: [elements],
       historyIdx: 0,
     });
     scheduleSave();
