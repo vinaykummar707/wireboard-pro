@@ -110,6 +110,7 @@ export interface CanvasElement {
   radius?: number;
   fontSize?: number;
   fontFamily?: string;
+  textColor?: string;
   fontWeight?: FontWeight;
   textAlign?: TextAlign;
   pinNumber?: number;
@@ -180,4 +181,5 @@ export interface StyleState {
   fontSize: number;
   fontWeight?: FontWeight;
   textAlign?: TextAlign;
+  textColor?: string;
 }

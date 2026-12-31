@@ -801,6 +801,23 @@ export default function App() {
                     if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) store.setPageBackground(v);
                   }}
                 >
+                  <label
+                    title="Open background color wheel"
+                    className={`relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+                    style={{ backgroundColor: store.pageBackground || (isDark ? '#121215' : '#f8f9fa') }}
+                  >
+                    <input
+                      type="color"
+                      aria-label="Custom background color wheel"
+                      value={store.pageBackground && /^#[0-9a-f]{6}$/i.test(store.pageBackground) ? store.pageBackground : (isDark ? '#121215' : '#f8f9fa')}
+                      onChange={(e) => {
+                        const next = e.target.value.toLowerCase();
+                        setBgHexDraft(next);
+                        store.setPageBackground(next);
+                      }}
+                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                    />
+                  </label>
                   <input
                     type="text"
                     aria-label="Custom background hex color"

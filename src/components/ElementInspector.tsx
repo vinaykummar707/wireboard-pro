@@ -4,6 +4,7 @@ import {
   IconAlignRight,
   IconArrowDown,
   IconArrowRight,
+  IconArrowsExchange,
   IconArrowsHorizontal,
   IconArrowsLeftRight,
   IconArrowsMaximize,
@@ -22,6 +23,7 @@ import {
   IconCrop,
   IconEraser,
   IconCircleHalf2,
+  IconColorPicker,
   IconCopy,
   IconCornerUpRight,
   IconDeviceDesktop,
@@ -34,6 +36,7 @@ import {
   IconEdit,
   IconLayersOff,
   IconLayersUnion,
+  IconLetterT,
   IconLayoutAlignBottom,
   IconLayoutAlignCenter,
   IconLayoutAlignLeft,
@@ -71,7 +74,7 @@ import { memo, useState, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
-import { SOFT_AUTUMN_COLORS } from '../theme/tokens';
+import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
 import { makeEl } from '../data/templates';
 import { getBounds, isEditableText, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
@@ -91,6 +94,206 @@ import {
   type HandFontId,
   type StrokeStyle,
 } from '../types/canvas';
+
+const RECENT_COLORS_KEY = 'wireboard-pro-recent-colors';
+
+function loadRecentColors(): string[] {
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(RECENT_COLORS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((c): c is string => typeof c === 'string' && /^#[0-9a-f]{6}$/i.test(c)).slice(0, 9) : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveRecentColor(hex: string): string[] {
+  const norm = normalizeHex(hex);
+  if (!norm) return loadRecentColors();
+  const next = [norm, ...loadRecentColors().filter((c) => c !== norm)].slice(0, 9);
+  try { window.localStorage.setItem(RECENT_COLORS_KEY, JSON.stringify(next)); } catch {}
+  return next;
+}
+
+interface ColorPickerContentProps {
+  value: string;
+  noneLabel?: string;
+  noneIcon: React.ReactNode;
+  ariaPrefix: string;
+  isDark: boolean;
+  pageColors: string[];
+  recentColors: string[];
+  onPick: (color: string, closeAfter?: boolean) => void;
+  onSwap?: () => void;
+  close: () => void;
+}
+
+function ColorPickerContent({
+  value, noneLabel = 'None', noneIcon, ariaPrefix, isDark, pageColors, recentColors, onPick, onSwap, close,
+}: ColorPickerContentProps) {
+  const isNone = !value || value === 'transparent';
+  const [hexDraft, setHexDraft] = useState(isNone ? '' : value);
+  const [showExtended, setShowExtended] = useState(false);
+  const hasEyeDropper = typeof window !== 'undefined' && 'EyeDropper' in window;
+  const normalizedCurrent = normalizeHex(value) ?? '#4f46e5';
+
+  const quickColors = Array.from(new Set([...recentColors, ...pageColors])).slice(0, 9);
+
+  const commitHex = () => {
+    const norm = normalizeHex(hexDraft);
+    if (!norm) return;
+    onPick(norm, true);
+  };
+
+  const openEyeDropper = async () => {
+    try {
+      const EyeDropperCtor = (window as unknown as { EyeDropper?: new () => { open: () => Promise<{ sRGBHex: string }> } }).EyeDropper;
+      if (!EyeDropperCtor) return;
+      const result = await new EyeDropperCtor().open();
+      const norm = normalizeHex(result.sRGBHex);
+      if (norm) onPick(norm, true);
+    } catch {
+      // User canceled eyedropper
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2">
+      {/* Top Row: None/Auto + Native Color Wheel + Hex Input + Eyedropper + Swap */}
+      <div className="flex items-center gap-1.5">
+        <AriaButton
+          onPress={() => { onPick('transparent', true); }}
+          title={noneLabel}
+          className={`h-7 shrink-0 gap-1 rounded-lg border px-2 text-[11px] font-medium ${isNone ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+        >
+          {noneIcon}
+          <span>{noneLabel}</span>
+        </AriaButton>
+        <label
+          title="Open color wheel"
+          className={`relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+          style={{ backgroundColor: normalizedCurrent }}
+        >
+          <input
+            type="color"
+            aria-label={`${ariaPrefix} color wheel`}
+            value={normalizedCurrent}
+            onChange={(e) => {
+              const next = e.target.value.toLowerCase();
+              setHexDraft(next);
+              onPick(next, false);
+            }}
+            className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+          />
+        </label>
+        <input
+          type="text"
+          aria-label={`${ariaPrefix} hex code`}
+          placeholder="#4f46e5"
+          value={hexDraft}
+          onChange={(e) => setHexDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') {
+              e.preventDefault();
+              commitHex();
+            }
+          }}
+          onBlur={() => {
+            const norm = normalizeHex(hexDraft);
+            if (norm && norm !== normalizeHex(value)) onPick(norm, false);
+          }}
+          className={`h-7 min-w-0 flex-1 rounded-lg border px-2 font-mono text-[11px] outline-none focus:border-[#6965db] ${
+            isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'
+          }`}
+        />
+        {hasEyeDropper && (
+          <AriaButton
+            onPress={() => void openEyeDropper()}
+            title="Pick color from screen (Eyedropper)"
+            aria-label="Pick color from screen"
+            className={`h-7 w-7 shrink-0 rounded-lg border ${isDark ? 'border-[#34343f] hover:bg-[#2e2d39]' : 'border-[#e6e6ef] hover:bg-[#f1f0ff]'}`}
+          >
+            <IconColorPicker size={14} stroke={2} />
+          </AriaButton>
+        )}
+        {onSwap && (
+          <AriaButton
+            onPress={() => { onSwap(); close(); }}
+            title="Swap Stroke & Fill"
+            aria-label="Swap stroke and fill"
+            className={`h-7 w-7 shrink-0 rounded-lg border ${isDark ? 'border-[#34343f] hover:bg-[#2e2d39]' : 'border-[#e6e6ef] hover:bg-[#f1f0ff]'}`}
+          >
+            <IconArrowsExchange size={14} stroke={2} />
+          </AriaButton>
+        )}
+      </div>
+
+      {/* Used on Page & Recent Colors */}
+      {quickColors.length > 0 && (
+        <div className="flex flex-col gap-1">
+          <span className="text-[10px] font-semibold uppercase tracking-wide opacity-60">Recent & On Page</span>
+          <div className="grid grid-cols-9 gap-1">
+            {quickColors.map((c) => (
+              <AriaButton
+                key={`q-${c}`}
+                onPress={() => onPick(c, true)}
+                title={c}
+                aria-label={`${ariaPrefix} ${c}`}
+                className={`h-6.5 w-6.5 rounded-md border-2 ${normalizeHex(value) === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+              >
+                <span className={`h-5 w-5 rounded-[4px] border ${isDark ? 'border-white/25' : 'border-black/15'}`} style={{ backgroundColor: c }} />
+              </AriaButton>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* Wireframe Core & Semantic Colors */}
+      <div className="flex flex-col gap-1">
+        <span className="text-[10px] font-semibold uppercase tracking-wide opacity-60">Wireframe & UI</span>
+        <div className="grid grid-cols-9 gap-1">
+          {WIREFRAME_CORE_COLORS.map(({ hex, name }) => (
+            <AriaButton
+              key={hex}
+              onPress={() => onPick(hex, true)}
+              title={`${name} (${hex})`}
+              aria-label={`${ariaPrefix} ${name}`}
+              className={`h-6.5 w-6.5 rounded-md border-2 ${normalizeHex(value) === hex ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+            >
+              <span className={`h-5 w-5 rounded-[4px] border ${isDark ? 'border-white/25' : 'border-black/15'}`} style={{ backgroundColor: hex }} />
+            </AriaButton>
+          ))}
+        </div>
+      </div>
+
+      {/* Extended Soft Autumn Palette (toggleable so popover stays clean & compact) */}
+      <div className="border-t border-current/10 pt-1.5">
+        <button
+          type="button"
+          onClick={() => setShowExtended((v) => !v)}
+          className="flex w-full items-center justify-between py-0.5 text-[10px] font-semibold uppercase tracking-wide opacity-70 hover:opacity-100"
+        >
+          <span>Soft Autumn Palette (88)</span>
+          <span>{showExtended ? 'Hide' : 'Show'}</span>
+        </button>
+        {showExtended && (
+          <div className="mt-1.5 grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
+            {SOFT_AUTUMN_COLORS.map((c) => (
+              <AriaButton
+                key={c}
+                onPress={() => onPick(c, true)}
+                title={c}
+                aria-label={`${ariaPrefix} ${c}`}
+                className={`h-6.5 w-6.5 rounded-md border-2 ${normalizeHex(value) === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+              >
+                <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c }} />
+              </AriaButton>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
 
 interface ElementInspectorProps {
   stageRef: RefObject<CanvasStageHandle | null>;
@@ -128,6 +331,24 @@ export const ElementInspector = memo(function ElementInspector({
     return elements.filter((element) => ids.has(element.id));
   }));
   const [aspectLock, setAspectLock] = useState(false);
+  const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentColors());
+  const pageColors = useBoardStore(useShallow((state) => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (let i = state.elements.length - 1; i >= 0 && out.length < 9; i--) {
+      const el = state.elements[i];
+      for (const raw of [el.fill, el.stroke, el.textColor]) {
+        if (!raw || raw === 'transparent') continue;
+        const norm = normalizeHex(raw);
+        if (norm && !seen.has(norm)) {
+          seen.add(norm);
+          out.push(norm);
+          if (out.length >= 9) break;
+        }
+      }
+    }
+    return out;
+  }));
   const { selectedIds } = store;
   const parentId = selectedElsForGrp.length === 1 ? selectedElsForGrp[0].parentFrameId : undefined;
   const parentAutoFrame = useBoardStore((state) => parentId
@@ -243,6 +464,21 @@ export const ElementInspector = memo(function ElementInspector({
   const curFontSize = selectedEl ? (selectedEl.fontSize || 14) : store.style.fontSize;
   const curFontWeight = selectedEl?.fontWeight ?? store.style.fontWeight ?? 'normal';
   const curTextAlign = selectedEl?.textAlign ?? store.style.textAlign ?? 'left';
+  const curTextColor = selectedEl?.textColor ?? '';
+
+  const swapStrokeAndFill = () => {
+    const current = useBoardStore.getState();
+    if (current.selectedIds.length > 0) {
+      const selSet = new Set(current.selectedIds);
+      const next = current.elements.map((el) =>
+        selSet.has(el.id) && !el.locked ? { ...el, stroke: el.fill, fill: el.stroke } : el,
+      );
+      store.setElements(next, true);
+      notify('Swapped stroke & fill');
+    } else {
+      store.updateStyle({ stroke: current.style.fill, fill: current.style.stroke });
+    }
+  };
   const curOpacity = selectedEl ? (selectedEl.opacity ?? 1) : store.style.opacity;
 
   const alignSelected = (mode: 'left' | 'center-h' | 'right' | 'top' | 'middle-v' | 'bottom' | 'dist-h' | 'dist-v') => {
@@ -319,6 +555,8 @@ export const ElementInspector = memo(function ElementInspector({
   const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin'].includes(type) || type.startsWith('wf-'));
   const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
   const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(selectedEl.type));
+  const isTextOnlySelection = types.length > 0 && allTypes((type) => type === 'text');
+  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin'].includes(type));
   const iconBtn = `h-10 w-10 shrink-0 rounded-xl ${hoverItem}`;
 
   return (
@@ -343,14 +581,14 @@ export const ElementInspector = memo(function ElementInspector({
         </div>
       )}
 
-      {/* Stroke Color */}
+      {/* Stroke Color (or Text Color when only Text is active) */}
       {canStyle && (
         <AriaPopover
           isDark={isDark}
-          title="Stroke color"
-          aria-label="Stroke color"
+          title={isTextOnlySelection ? 'Text color' : 'Stroke color'}
+          aria-label={isTextOnlySelection ? 'Text color' : 'Stroke color'}
           triggerClassName={iconBtn}
-          popoverClassName="w-[280px] p-2.5"
+          popoverClassName="w-[292px] p-2.5"
           trigger={
             curStroke === 'transparent' ? (
               <IconBan size={20} stroke={2} className="opacity-65" />
@@ -363,32 +601,22 @@ export const ElementInspector = memo(function ElementInspector({
           }
         >
           {(close) => (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <AriaButton
-                  onPress={() => { store.updateStyle({ stroke: 'transparent' }); close(); }}
-                  title="No Stroke"
-                  className={`h-7 gap-1.5 rounded-lg border px-2 text-[11px] font-medium ${curStroke === 'transparent' ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
-                >
-                  <IconBan size={14} stroke={2} />
-                  <span>None</span>
-                </AriaButton>
-                <span className="font-mono text-[10px] opacity-60">{curStroke === 'transparent' ? 'None' : curStroke}</span>
-              </div>
-              <div className="grid grid-cols-9 gap-1">
-                {SOFT_AUTUMN_COLORS.map((c) => (
-                  <AriaButton
-                    key={c}
-                    onPress={() => { store.updateStyle({ stroke: c }); close(); }}
-                    title={c}
-                    aria-label={`Stroke ${c}`}
-                    className={`h-6.5 w-6.5 rounded-md border-2 ${curStroke === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
-                  >
-                    <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c }} />
-                  </AriaButton>
-                ))}
-              </div>
-            </div>
+            <ColorPickerContent
+              value={curStroke}
+              noneLabel="None"
+              noneIcon={<IconBan size={13} stroke={2} />}
+              ariaPrefix={isTextOnlySelection ? 'Text' : 'Stroke'}
+              isDark={isDark}
+              pageColors={pageColors}
+              recentColors={recentColors}
+              onSwap={canFill ? swapStrokeAndFill : undefined}
+              close={close}
+              onPick={(c, closeAfter) => {
+                if (c !== 'transparent') setRecentColors(saveRecentColor(c));
+                store.updateStyle(isTextOnlySelection ? { stroke: c, textColor: undefined } : { stroke: c });
+                if (closeAfter) close();
+              }}
+            />
           )}
         </AriaPopover>
       )}
@@ -400,42 +628,70 @@ export const ElementInspector = memo(function ElementInspector({
           title="Background fill"
           aria-label="Background fill"
           triggerClassName={iconBtn}
-          popoverClassName="w-[280px] p-2.5"
+          popoverClassName="w-[292px] p-2.5"
           trigger={
             curFill === 'transparent' ? (
               <IconDropletOff size={20} stroke={2} className="opacity-65" />
             ) : (
-              <span className="h-5 w-5 rounded-md border border-black/15 shadow-xs" style={{ backgroundColor: curFill }} />
+              <span className={`h-5 w-5 rounded-md border shadow-xs ${isDark ? 'border-white/30' : 'border-black/15'}`} style={{ backgroundColor: curFill }} />
             )
           }
         >
           {(close) => (
-            <div className="flex flex-col gap-2">
-              <div className="flex items-center justify-between">
-                <AriaButton
-                  onPress={() => { store.updateStyle({ fill: 'transparent' }); close(); }}
-                  title="No Fill"
-                  className={`h-7 gap-1.5 rounded-lg border px-2 text-[11px] font-medium ${curFill === 'transparent' ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
-                >
-                  <IconDropletOff size={14} stroke={2} />
-                  <span>None</span>
-                </AriaButton>
-                <span className="font-mono text-[10px] opacity-60">{curFill === 'transparent' ? 'None' : curFill}</span>
-              </div>
-              <div className="grid grid-cols-9 gap-1">
-                {SOFT_AUTUMN_COLORS.map((c) => (
-                  <AriaButton
-                    key={c}
-                    onPress={() => { store.updateStyle({ fill: c }); close(); }}
-                    title={c}
-                    aria-label={`Fill ${c}`}
-                    className={`h-6.5 w-6.5 rounded-md border-2 ${curFill === c ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
-                  >
-                    <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c }} />
-                  </AriaButton>
-                ))}
-              </div>
-            </div>
+            <ColorPickerContent
+              value={curFill}
+              noneLabel="None"
+              noneIcon={<IconDropletOff size={13} stroke={2} />}
+              ariaPrefix="Fill"
+              isDark={isDark}
+              pageColors={pageColors}
+              recentColors={recentColors}
+              onSwap={canStyle ? swapStrokeAndFill : undefined}
+              close={close}
+              onPick={(c, closeAfter) => {
+                if (c !== 'transparent') setRecentColors(saveRecentColor(c));
+                store.updateStyle({ fill: c });
+                if (closeAfter) close();
+              }}
+            />
+          )}
+        </AriaPopover>
+      )}
+
+      {/* Independent Text Color for Sticky Notes, Callouts, Frames, Connectors & Pins */}
+      {canIndependentTextColor && (
+        <AriaPopover
+          isDark={isDark}
+          title={curTextColor ? `Text color: ${curTextColor}` : 'Text color (Auto contrast)'}
+          aria-label="Text color"
+          triggerClassName={iconBtn}
+          popoverClassName="w-[292px] p-2.5"
+          trigger={
+            <span className="flex flex-col items-center justify-center">
+              <IconLetterT size={15} stroke={2.4} />
+              <span
+                className="mt-0.5 h-1 w-4 rounded-full"
+                style={{ backgroundColor: curTextColor && curTextColor !== 'transparent' ? curTextColor : (isDark ? '#e3e3ea' : '#0f172a') }}
+              />
+            </span>
+          }
+        >
+          {(close) => (
+            <ColorPickerContent
+              value={curTextColor || 'transparent'}
+              noneLabel="Auto"
+              noneIcon={<IconWand size={13} stroke={2} />}
+              ariaPrefix="Text"
+              isDark={isDark}
+              pageColors={pageColors}
+              recentColors={recentColors}
+              close={close}
+              onPick={(c, closeAfter) => {
+                if (c !== 'transparent') setRecentColors(saveRecentColor(c));
+                store.updateStyle({ textColor: c === 'transparent' ? undefined : c });
+                if (closeAfter) close();
+              }}
+            />
           )}
         </AriaPopover>
       )}

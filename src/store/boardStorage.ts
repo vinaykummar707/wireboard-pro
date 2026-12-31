@@ -32,7 +32,7 @@ function sanitizeElement(value: unknown): CanvasElement | undefined {
       !num(raw.x) || !num(raw.y) || !num(raw.w) || !num(raw.h)) return;
 
   const el = makeEl(raw.type, { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h });
-  for (const key of ['stroke', 'fill', 'text', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId'] as const) {
+  for (const key of ['stroke', 'fill', 'text', 'textColor', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId'] as const) {
     const value = raw[key];
     if (text(value)) el[key] = value;
   }

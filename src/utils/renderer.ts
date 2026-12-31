@@ -1,5 +1,6 @@
 import type { ArrowHead, Bounds, CanvasElement, Point, StrokeStyle, ThemeMode } from '../types/canvas';
 import { getBounds, getConnectorMidpoint } from './geometry';
+import { getContrastTextColor } from '../theme/tokens';
 import { vectorPath, vectorTransform } from './vectorPath';
 import type { drawMidFiWireframe } from './renderMidFiWireframe';
 
@@ -305,7 +306,7 @@ export function drawElement(
       const ca = el.textAlign || 'left';
       const cMaxW = Math.max(40, b.w - 24);
       const cx = ca === 'center' ? b.x + 12 + cMaxW / 2 : ca === 'right' ? b.x + 12 + cMaxW : b.x + 12;
-      c.fillStyle = isDark && fill === 'transparent' ? '#f1f5f9' : '#0f172a';
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (fill !== 'transparent' ? getContrastTextColor(fill, '#f8fafc', '#0f172a') : (isDark ? '#f1f5f9' : '#0f172a'));
       c.font = `${cw} ${cf}px ${ACTIVE_FONT}`;
       drawWrappedText(c, el.text, cx, b.y + 12, cMaxW, cf * 1.32, ca);
     }
@@ -373,7 +374,7 @@ export function drawElement(
       c.strokeStyle = isDark ? '#3f3f52' : '#cbd5e1';
       c.lineWidth = 1.25;
       c.stroke();
-      c.fillStyle = isDark ? '#f1f5f9' : '#0f172a';
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
       c.textAlign = 'center';
       c.textBaseline = 'middle';
       c.fillText(label, mid.x, mid.y + 0.5);
@@ -387,14 +388,15 @@ export function drawElement(
     c.shadowOffsetY = 2;
     c.beginPath();
     c.arc(cx, cy, r, 0, Math.PI * 2);
-    c.fillStyle = fill !== 'transparent' ? fill : '#4f46e5';
+    const pinFill = fill !== 'transparent' ? fill : '#4f46e5';
+    c.fillStyle = pinFill;
     c.fill();
     c.shadowColor = 'transparent';
     c.strokeStyle = '#ffffff';
     c.lineWidth = 2.25;
     c.stroke();
     const numLabel = String(el.pinNumber ?? 1);
-    c.fillStyle = '#ffffff';
+    c.fillStyle = getContrastTextColor(pinFill, '#ffffff', '#0f172a');
     c.font = `700 ${Math.max(11, Math.round(r * 0.92))}px "Inter", system-ui, sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
@@ -417,7 +419,7 @@ export function drawElement(
       c.strokeStyle = isDark ? '#3f3f52' : '#cbd5e1';
       c.lineWidth = 1.25;
       c.stroke();
-      c.fillStyle = isDark ? '#f1f5f9' : '#0f172a';
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
       drawWrappedText(c, note, bx + 9, by + 6, maxLineW, lineH, 'left');
     }
   } else if (el.type === 'frame') {
@@ -443,7 +445,7 @@ export function drawElement(
       c.strokeStyle = isDark ? '#34343f' : '#e6e6ef';
       c.lineWidth = 1;
       c.stroke();
-      c.fillStyle = isDark ? '#c7c5ff' : '#4f46e5';
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#c7c5ff' : '#4f46e5');
       c.textAlign = 'left';
       c.textBaseline = 'middle';
       c.fillText(label, b.x + 8, b.y - 15, Math.max(40, b.w - 16));
@@ -476,9 +478,10 @@ export function drawElement(
   } else if (el.type === 'text') {
     if (editingId !== el.id) {
       const fsize = el.fontSize || 18;
-      c.fillStyle = el.textPlacement
+      const explicitTextCol = el.textColor && el.textColor !== 'transparent' ? el.textColor : null;
+      c.fillStyle = explicitTextCol ?? (el.textPlacement
         ? (isDark && isDarkInkColor(el.stroke) ? '#e3e3ea' : el.stroke)
-        : stroke;
+        : stroke);
       if (el.textPlacement) {
         const { align, offsetX, offsetY, weight, maxWidth } = el.textPlacement;
         c.font = `${weight} ${fsize}px ${ACTIVE_FONT}`;
@@ -527,7 +530,10 @@ export function drawElement(
       const sa = el.textAlign || 'left';
       const sMaxW = Math.max(40, b.w - 28);
       const sx = sa === 'center' ? b.x + 14 + sMaxW / 2 : sa === 'right' ? b.x + 14 + sMaxW : b.x + 14;
-      c.fillStyle = isDark && fill === '#1e293b' ? '#f8fafc' : '#1e293b';
+      const resolvedStickyBg = fill !== 'transparent' ? fill : '#fef08a';
+      c.fillStyle = el.textColor && el.textColor !== 'transparent'
+        ? el.textColor
+        : getContrastTextColor(resolvedStickyBg, '#f8fafc', '#1e293b');
       c.font = `${swWeight} ${sf}px ${ACTIVE_FONT}`;
       drawWrappedText(c, el.text || 'Sticky note', sx, b.y + 14, sMaxW, sf * 1.35, sa);
     }

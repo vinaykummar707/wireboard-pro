@@ -10,6 +10,7 @@ import { prepareAlignmentGuides } from '../utils/alignmentGuides';
 import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
 import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
+import { getContrastTextColor } from '../theme/tokens';
 
 export interface CanvasStageHandle {
   center: () => Point;
@@ -1680,8 +1681,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         const stickyBg = isSticky
           ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a')
           : undefined;
-        const stickyText = isSticky
-          ? (isDark && stickyBg === '#1e293b' ? '#f8fafc' : '#1e293b')
+        const stickyText = isSticky && stickyBg
+          ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
+              ? editingElement.textColor
+              : getContrastTextColor(stickyBg, '#f8fafc', '#1e293b'))
           : undefined;
         return (
           <textarea
