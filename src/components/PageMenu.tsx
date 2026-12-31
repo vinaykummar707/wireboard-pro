@@ -1,4 +1,4 @@
-import { IconFileText, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
+import { IconChevronDown, IconChevronUp, IconCopy, IconFileText, IconPencil, IconPlus, IconTrash } from '@tabler/icons-react';
 import { memo, useRef, useState, type Ref } from 'react';
 import { useBoardStore } from '../store/useBoardStore';
 import type { BoardPage } from '../types/canvas';
@@ -91,10 +91,10 @@ export const PageMenu = memo(function PageMenu({
             </form>
           )}
           <div className="flex max-h-56 flex-col gap-0.5 overflow-y-auto">
-            {pages.map((page) => {
+            {pages.map((page, index) => {
               const active = page.id === activePageId;
               return (
-                <div key={page.id} className={`flex min-w-0 items-center gap-1 rounded-lg px-1 py-0.5 ${active ? activePill : hoverItem}`}>
+                <div key={page.id} className={`flex min-w-0 items-center gap-0.5 rounded-lg px-1 py-0.5 ${active ? activePill : hoverItem}`}>
                   <button
                     type="button"
                     aria-current={active ? 'page' : undefined}
@@ -103,25 +103,56 @@ export const PageMenu = memo(function PageMenu({
                   >
                     {page.name}
                   </button>
-                  {active && <span className="px-1 text-[10px] font-semibold">Current</span>}
+                  {pageCount > 1 && (
+                    <>
+                      <AriaButton
+                        isDisabled={index === 0}
+                        title={`Move ${page.name} up`}
+                        aria-label={`Move ${page.name} up`}
+                        onPress={() => useBoardStore.getState().reorderPage(page.id, -1)}
+                        className="h-7 w-7 shrink-0 rounded-md hover:bg-black/10"
+                      >
+                        <IconChevronUp size={14} stroke={2} aria-hidden="true" />
+                      </AriaButton>
+                      <AriaButton
+                        isDisabled={index === pageCount - 1}
+                        title={`Move ${page.name} down`}
+                        aria-label={`Move ${page.name} down`}
+                        onPress={() => useBoardStore.getState().reorderPage(page.id, 1)}
+                        className="h-7 w-7 shrink-0 rounded-md hover:bg-black/10"
+                      >
+                        <IconChevronDown size={14} stroke={2} aria-hidden="true" />
+                      </AriaButton>
+                    </>
+                  )}
+                  <AriaButton
+                    title={`Duplicate ${page.name}`}
+                    aria-label={`Duplicate ${page.name}`}
+                    onPress={() => { useBoardStore.getState().duplicatePage(page.id); notify('Page duplicated'); close(); }}
+                    className="h-7 w-7 shrink-0 rounded-md hover:bg-black/10"
+                  >
+                    <IconCopy size={14} stroke={2} aria-hidden="true" />
+                  </AriaButton>
                   <AriaButton
                     buttonRef={(button) => {
                       if (button) renameButtons.current.set(page.id, button);
                       else renameButtons.current.delete(page.id);
                     }}
+                    title={`Rename ${page.name}`}
                     aria-label={`Rename ${page.name}`}
                     onPress={() => setRename({ id: page.id, draft: page.name })}
-                    className="h-9 w-9 shrink-0 rounded-md hover:bg-black/10"
+                    className="h-7 w-7 shrink-0 rounded-md hover:bg-black/10"
                   >
-                    <IconPencil size={16} stroke={2} aria-hidden="true" />
+                    <IconPencil size={14} stroke={2} aria-hidden="true" />
                   </AriaButton>
                   {pageCount > 1 && (
                     <AriaButton
+                      title={`Delete ${page.name}`}
                       aria-label={`Delete ${page.name}`}
                       onPress={() => { close(); requestDelete(page); }}
-                      className="h-9 w-9 shrink-0 rounded-md hover:bg-black/10"
+                      className="h-7 w-7 shrink-0 rounded-md hover:bg-black/10"
                     >
-                      <IconTrash size={16} stroke={2} aria-hidden="true" />
+                      <IconTrash size={14} stroke={2} aria-hidden="true" />
                     </AriaButton>
                   )}
                 </div>

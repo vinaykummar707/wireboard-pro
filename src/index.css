@@ -53,3 +53,35 @@ html, body, #root {
   -ms-overflow-style: none;
   scrollbar-width: none;
 }
+
+/* Theme-aware thin scrollbars for Dark Mode & Light Mode panels */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(100, 116, 139, 0.35) transparent;
+}
+:root[data-theme="dark"] * {
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.35);
+  border-radius: 999px;
+}
+:root[data-theme="dark"] ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+}
+
+/* Soften solid white SVG device-frame fills inside Dark Mode library cards */
+.wb-dark-thumb svg [fill="#ffffff"],
+.wb-dark-thumb svg [fill="#fff"],
+.wb-dark-thumb svg [fill="white"],
+.wb-dark-thumb svg [fill="#f8fafc"],
+.wb-dark-thumb svg [fill="#f1f5f9"] {
+  fill: #272732 !important;
+}

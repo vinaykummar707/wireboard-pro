@@ -832,7 +832,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       (session.returnFocus?.isConnected ? session.returnFocus : canvasRef.current)?.focus();
     });
     const current = useBoardStore.getState();
-    if (!commit || session.pageId !== current.activePageId) return;
+    const keepNewSticky = !commit && session.isNew && session.element.type === 'sticky';
+    if ((!commit && !keepNewSticky) || session.pageId !== current.activePageId) return;
     const updated = { ...session.element, text: editText };
     if (session.isNew) {
       current.setElements([...current.elements, updated], true);

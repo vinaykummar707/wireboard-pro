@@ -39,15 +39,15 @@ const TOOLS: ToolDef[] = [
   { id: 'hand', icon: <IconHandStop size={20} stroke={2} aria-hidden="true" />, label: 'Pan (2)', keyHint: '2', dividerAfter: true },
   // Freehand & Erase
   { id: 'pen', icon: <IconPencil size={20} stroke={2} aria-hidden="true" />, label: 'Pen (3)', keyHint: '3' },
-  { id: 'pen-arrow', icon: <IconArrowWaveRightUp size={20} stroke={2} aria-hidden="true" />, label: 'Freehand Pen Arrow (Shift+P)' },
-  { id: 'highlighter', icon: <IconHighlight size={20} stroke={2} aria-hidden="true" />, label: 'Highlighter' },
-  { id: 'eraser', icon: <IconEraser size={20} stroke={2} aria-hidden="true" />, label: 'Eraser (E)', dividerAfter: true },
+  { id: 'pen-arrow', icon: <IconArrowWaveRightUp size={20} stroke={2} aria-hidden="true" />, label: 'Freehand Pen Arrow (Shift+P)', keyHint: '⇧P' },
+  { id: 'highlighter', icon: <IconHighlight size={20} stroke={2} aria-hidden="true" />, label: 'Highlighter (M)', keyHint: 'M' },
+  { id: 'eraser', icon: <IconEraser size={20} stroke={2} aria-hidden="true" />, label: 'Eraser (E)', keyHint: 'E', dividerAfter: true },
   // Shapes
   { id: 'rect', icon: <IconSquare size={20} stroke={2} aria-hidden="true" />, label: 'Rectangle (4)', keyHint: '4' },
   { id: 'ellipse', icon: <IconCircle size={20} stroke={2} aria-hidden="true" />, label: 'Ellipse (5)', keyHint: '5' },
   { id: 'diamond', icon: <IconDiamond size={20} stroke={2} aria-hidden="true" />, label: 'Diamond (6)', keyHint: '6' },
-  { id: 'triangle', icon: <IconTriangle size={20} stroke={2} aria-hidden="true" />, label: 'Triangle' },
-  { id: 'callout', icon: <IconMessage size={20} stroke={2} aria-hidden="true" />, label: 'Callout', dividerAfter: true },
+  { id: 'triangle', icon: <IconTriangle size={20} stroke={2} aria-hidden="true" />, label: 'Triangle (Y)', keyHint: 'Y' },
+  { id: 'callout', icon: <IconMessage size={20} stroke={2} aria-hidden="true" />, label: 'Callout (C)', keyHint: 'C', dividerAfter: true },
   // Connectors & Annotations
   { id: 'line', icon: <IconSlash size={20} stroke={2} aria-hidden="true" />, label: 'Line (L)', keyHint: 'L' },
   { id: 'arrow', icon: <IconArrowUpRight size={20} stroke={2} aria-hidden="true" />, label: 'Arrow (7)', keyHint: '7' },
@@ -100,7 +100,7 @@ export const DrawingDock = memo(function DrawingDock({
             >
               {item.icon}
               {item.keyHint && (
-                <span className={`pointer-events-none absolute right-1 bottom-1 text-[8px] font-bold leading-none ${active ? 'text-white/90' : 'opacity-45'}`}>
+                <span className={`pointer-events-none absolute right-1 bottom-1 text-[8px] font-bold leading-none ${active ? 'text-white' : isDark ? 'text-slate-300/80' : 'text-slate-500/80'}`}>
                   {item.keyHint}
                 </span>
               )}

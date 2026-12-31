@@ -281,7 +281,6 @@ export function drawElement(
     roundRectPath(c, b.x, b.y, b.w, bh, cr);
     if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); } else { c.fillStyle = isDark ? '#232329' : '#ffffff'; c.fill(); }
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
-    c.setLineDash([]);
     c.beginPath();
     c.moveTo(b.x + 22, b.y + bh - 1);
     c.lineTo(b.x + 12, b.y + b.h);
@@ -289,6 +288,17 @@ export function drawElement(
     c.closePath();
     c.fillStyle = fill !== 'transparent' ? fill : (isDark ? '#232329' : '#ffffff');
     c.fill();
+    if (!noStroke) {
+      c.setLineDash(dash);
+      c.strokeStyle = stroke;
+      c.lineWidth = sw;
+      c.beginPath();
+      c.moveTo(b.x + 22, b.y + bh);
+      c.lineTo(b.x + 12, b.y + b.h);
+      c.lineTo(b.x + 38, b.y + bh);
+      strokeWithSketch(c);
+      c.setLineDash([]);
+    }
     if (editingId !== el.id && el.text) {
       const cf = el.fontSize || 13;
       c.fillStyle = isDark && fill === 'transparent' ? '#f1f5f9' : '#0f172a';
@@ -506,7 +516,7 @@ function drawWireframe(
     if (el.type === 'wf-phone') {
       const nw = Math.min(84, b.w * 0.32);
       roundRectPath(c, b.x + (b.w - nw) / 2, b.y + 10, nw, 18, 9);
-      c.fillStyle = isDark ? '#0e0e12' : '#020617'; c.fill();
+      c.fillStyle = isDark ? '#2e2e3a' : '#020617'; c.fill();
     } else {
       c.beginPath(); c.arc(b.x + b.w / 2, b.y + 14, 5, 0, Math.PI * 2);
       c.fillStyle = fg; c.fill();

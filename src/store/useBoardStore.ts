@@ -15,6 +15,7 @@ import { readPersistedBoard, type PersistedBoard } from './boardStorage';
 import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
 import { createIndexedBoardStorage } from './indexedBoardPersistence';
 import { shareElements } from './shareElements';
+import { duplicateElements } from '../utils/boardElements';
 
 const storage = createIndexedBoardStorage();
 const RECOVERY_KEY = 'wireboard-pro-pending-save';
@@ -169,6 +170,8 @@ interface BoardStore {
   addPage: (name?: string, elements?: CanvasElement[]) => void;
   switchPage: (id: string) => void;
   renamePage: (id: string, name: string) => void;
+  duplicatePage: (id: string) => void;
+  reorderPage: (id: string, delta: -1 | 1) => void;
   deletePage: (id: string) => void;
   restoreBoard: (board: PersistedBoard) => void;
 }
@@ -405,6 +408,49 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     set((s) => ({
       pages: s.pages.map((p) => (p.id === id ? { ...p, name: trimmed } : p)),
     }));
+    scheduleSave();
+  },
+
+  duplicatePage: (id) => {
+    const current = get();
+    const { pages: synced } = getBoardDocument(current);
+    const idx = synced.findIndex((p) => p.id === id);
+    if (idx === -1) return;
+    const source = synced[idx];
+    inactiveHistories.set(current.activePageId, historyWithCurrent(current));
+    let nextId = 'page_' + Date.now();
+    while (synced.some((page) => page.id === nextId)) nextId += '_';
+    const clonedElements = duplicateElements(source.elements, 0);
+    const copy: BoardPage = {
+      id: nextId,
+      name: `${source.name} Copy`,
+      elements: clonedElements,
+      camera: { ...source.camera },
+      background: source.background,
+    };
+    const nextPages = [...synced.slice(0, idx + 1), copy, ...synced.slice(idx + 1)];
+    set({
+      pages: nextPages,
+      activePageId: nextId,
+      elements: clonedElements,
+      camera: copy.camera,
+      pageBackground: copy.background,
+      selectedIds: [],
+      history: [clonedElements],
+      historyIdx: 0,
+    });
+    scheduleSave();
+  },
+
+  reorderPage: (id, delta) => {
+    const current = get();
+    const { pages: synced } = getBoardDocument(current);
+    const idx = synced.findIndex((p) => p.id === id);
+    const target = idx + delta;
+    if (idx === -1 || target < 0 || target >= synced.length) return;
+    const nextPages = [...synced];
+    [nextPages[idx], nextPages[target]] = [nextPages[target], nextPages[idx]];
+    set({ pages: nextPages });
     scheduleSave();
   },
 

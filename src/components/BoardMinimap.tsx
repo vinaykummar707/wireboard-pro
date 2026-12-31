@@ -96,20 +96,25 @@ export default function BoardMinimap({
       const h = window.innerHeight / camera.zoom * scale;
       context.setTransform(DPR, 0, 0, DPR, 0, 0);
       context.drawImage(overview, 0, 0, WIDTH, HEIGHT);
-      context.strokeStyle = '#6965db';
-      context.fillStyle = 'rgba(105,101,219,0.18)';
-      context.lineWidth = 1.5;
+      context.strokeStyle = theme === 'dark' ? '#a5b4fc' : '#6965db';
+      context.fillStyle = theme === 'dark' ? 'rgba(165,180,252,0.18)' : 'rgba(105,101,219,0.18)';
+      context.lineWidth = 2;
       if (x + w < 0 || x > WIDTH || y + h < 0 || y > HEIGHT) {
         // Keep the camera direction legible when the viewport is off the board.
-        const cx = Math.min(WIDTH - 4, Math.max(4, x + w / 2));
-        const cy = Math.min(HEIGHT - 4, Math.max(4, y + h / 2));
+        const cx = Math.min(WIDTH - 5, Math.max(5, x + w / 2));
+        const cy = Math.min(HEIGHT - 5, Math.max(5, y + h / 2));
         context.beginPath();
-        context.arc(cx, cy, 2.5, 0, Math.PI * 2);
-        context.fillStyle = '#6965db';
+        context.arc(cx, cy, 3, 0, Math.PI * 2);
+        context.fillStyle = theme === 'dark' ? '#a5b4fc' : '#6965db';
         context.fill();
       } else {
-        context.fillRect(x, y, w, h);
-        context.strokeRect(x, y, w, h);
+        // Clamp to inner edge so the viewport outline remains clearly visible even when zoomed out
+        const rx = Math.max(1, x);
+        const ry = Math.max(1, y);
+        const rw = Math.max(6, Math.min(WIDTH - 2, x + w) - rx);
+        const rh = Math.max(6, Math.min(HEIGHT - 2, y + h) - ry);
+        context.fillRect(rx, ry, rw, rh);
+        context.strokeRect(rx, ry, rw, rh);
       }
     };
 
@@ -126,7 +131,7 @@ export default function BoardMinimap({
       type="button"
       aria-label="Board minimap"
       aria-describedby="minimap-keys"
-      className="fixed right-4 bottom-36 z-20 overflow-hidden rounded-xl border border-[#9999ad] bg-white shadow-md focus-visible:outline-2 focus-visible:outline-[#6965db] lg:bottom-20"
+      className={`fixed right-4 bottom-36 z-20 overflow-hidden rounded-xl border shadow-md focus-visible:outline-2 focus-visible:outline-[#6965db] lg:bottom-20 ${theme === 'dark' ? 'border-[#3e3e4d] bg-[#1a1a20]' : 'border-[#cbd5e1] bg-white'}`}
       onClick={(event) => {
         const projection = projectionRef.current;
         if (!projection) return;

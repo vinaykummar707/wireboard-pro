@@ -95,7 +95,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
       aria-label={wf.name}
       className="group h-auto flex-col items-stretch gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface)] p-2 text-left text-[var(--wb-ink)] transition hover:border-[var(--wb-border-strong)] hover:shadow-[var(--wb-shadow-pill)]"
     >
-      <div className="flex h-14 w-full items-center justify-center rounded-lg bg-[var(--wb-surface-subtle)] px-2.5 py-1.5 transition group-hover:bg-[var(--wb-accent-soft)]">
+      <div className={`flex h-14 w-full items-center justify-center rounded-lg bg-[var(--wb-surface-subtle)] px-2.5 py-1.5 transition group-hover:bg-[var(--wb-accent-soft)] ${isDark ? 'wb-dark-thumb' : ''}`}>
         <svg
           viewBox="0 0 60 44"
           className="h-full w-full"
@@ -126,11 +126,16 @@ export const WireframeLibrary = memo(function WireframeLibrary({
       placement="bottom end"
       offset={14}
       headingId="wireframe-library-title"
-      title={`Wireframe Library (${WIREFRAME_COUNT})`}
-      aria-label="Wireframe Library"
-      triggerClassName={`h-10 w-10 shrink-0 rounded-xl ${open ? activePill : hoverItem}`}
+      title={`Wireframe Library (${WIREFRAME_COUNT}) (W)`}
+      aria-label="Wireframe Library (W)"
+      triggerClassName={`relative h-10 w-10 shrink-0 rounded-xl ${open ? activePill : hoverItem}`}
       popoverClassName="overflow-hidden !p-0"
-      trigger={<IconLayoutGrid size={20} stroke={2} aria-hidden="true" />}
+      trigger={
+        <>
+          <IconLayoutGrid size={20} stroke={2} aria-hidden="true" />
+          <span className={`pointer-events-none absolute right-1 bottom-1 text-[8px] font-bold leading-none ${open ? 'text-white' : isDark ? 'text-slate-300/80' : 'text-slate-500/80'}`}>W</span>
+        </>
+      }
     >
       {(close) => (
         <div className="flex h-[min(560px,calc(100vh-140px))] w-[min(460px,calc(100vw-32px))] min-h-0 flex-col overflow-hidden">
@@ -175,7 +180,8 @@ export const WireframeLibrary = memo(function WireframeLibrary({
               />
             </div>
 
-            <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pt-0.5" role="group" aria-label="Library filters">
+            <div className="relative">
+              <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pr-6 pt-0.5" role="group" aria-label="Library filters">
               {FILTERS.map((item) => {
                 const isAct = filter === item.id && !qNorm;
                 return (
@@ -196,6 +202,13 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                   </AriaButton>
                 );
               })}
+              </div>
+              <div
+                aria-hidden="true"
+                className={`pointer-events-none absolute top-0 right-0 bottom-0 w-8 bg-gradient-to-l ${
+                  isDark ? 'from-[#232329] to-transparent' : 'from-white to-transparent'
+                }`}
+              />
             </div>
           </div>
 

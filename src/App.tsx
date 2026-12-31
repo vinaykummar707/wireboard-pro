@@ -1,9 +1,12 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconBorderAll,
+  IconClipboard,
   IconCommand,
   IconDots,
   IconDownload,
+  IconFileCode,
+  IconKeyboard,
   IconGridDots,
   IconMap2,
   IconMagnet,
@@ -17,6 +20,7 @@ import {
   IconStack2,
   IconSun,
   IconTrash,
+  IconUpload,
   IconWriting,
   IconX,
   IconZoomIn,
@@ -150,6 +154,8 @@ export default function App() {
   const commandResultsRef = useRef<HTMLDivElement | null>(null);
   const [cmdOpen, setCmdOpen] = useState(false);
   const [cmdQuery, setCmdQuery] = useState('');
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [bgHexDraft, setBgHexDraft] = useState('');
 
   const fitContent = useCallback(() => stageRef.current?.fitContent(), []);
   const updateZoomPreview = useCallback((zoom: number) => {
@@ -333,13 +339,26 @@ export default function App() {
         removeElements(new Set(st.selectedIds));
         return;
       }
+      if (e.key === '?' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setShortcutsOpen((v) => !v);
+        return;
+      }
+      if (e.key.toLowerCase() === 'w' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        setLayersOpen(false);
+        setDrawerOpen((v) => !v);
+        return;
+      }
       const keyMap: Record<string, ToolType> = {
         '1': 'select', 'v': 'select',
         '2': 'hand', 'h': 'hand',
         '3': 'pen', 'p': 'pen',
+        'm': 'highlighter',
         '4': 'rect', 'r': 'rect',
         '5': 'ellipse', 'o': 'ellipse',
         '6': 'diamond', 'd': 'diamond',
+        'y': 'triangle', 'c': 'callout',
         '7': 'arrow', 'a': 'arrow', 'l': 'line',
         '8': 'text', 't': 'text',
         '9': 'sticky', 'e': 'eraser',
@@ -426,6 +445,29 @@ export default function App() {
       if (backupReadRef.current === opened) {
         setBackupError(error instanceof Error ? error.message : `The ${format.toUpperCase()} could not be exported.`);
       }
+    }
+  };
+
+  const copyPngToClipboard = async () => {
+    const current = useBoardStore.getState();
+    setBackupError(null);
+    try {
+      if (!navigator.clipboard?.write || typeof ClipboardItem === 'undefined') {
+        throw new Error('Clipboard image copy is not supported in this browser context.');
+      }
+      await document.fonts.ready;
+      const { exportElementsToPng } = await import('./utils/exportPng');
+      const blob = await exportElementsToPng(current.elements, {
+        theme: current.theme,
+        sketchMode: current.sketchMode,
+        font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
+        background: current.pageBackground || (current.theme === 'dark' ? '#121215' : '#f8f9fa'),
+      });
+      await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+      closeExport();
+      notify('Copied PNG to clipboard');
+    } catch (error) {
+      setBackupError(error instanceof Error ? error.message : 'Could not copy PNG to clipboard.');
     }
   };
 
@@ -611,6 +653,22 @@ export default function App() {
                   </div>
                 </div>
                 <div className="grid grid-cols-9 gap-1">
+                  {['#ffffff', '#f8fafc', '#f1f5f9', '#e2e8f0', '#121215', '#1e293b', '#eff6ff', '#f0fdf4', '#faf5ff'].map((color) => {
+                    const isSel = store.pageBackground === color;
+                    return (
+                      <AriaButton
+                        key={color}
+                        onPress={() => store.setPageBackground(color)}
+                        title={color}
+                        aria-label={`Page background ${color}`}
+                        className={`h-6.5 w-6.5 rounded-md border-2 ${isSel ? 'scale-110 border-[#6965db] ring-1 ring-[#6965db]/40' : 'border-transparent hover:border-[#6965db]/50'}`}
+                      >
+                        <span className={`h-5 w-5 rounded-[4px] border shadow-xs ${isDark ? 'border-white/25' : 'border-black/15'}`} style={{ backgroundColor: color }} />
+                      </AriaButton>
+                    );
+                  })}
+                </div>
+                <div className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
                   {SOFT_AUTUMN_COLORS.map((color) => {
                     const isSel = store.pageBackground === color;
                     return (
@@ -626,6 +684,30 @@ export default function App() {
                     );
                   })}
                 </div>
+                <form
+                  className="mt-1 flex items-center gap-1.5"
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    const v = bgHexDraft.trim();
+                    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) store.setPageBackground(v);
+                  }}
+                >
+                  <input
+                    type="text"
+                    aria-label="Custom background hex color"
+                    placeholder={store.pageBackground || '#f8f9fa'}
+                    value={bgHexDraft}
+                    onChange={(e) => setBgHexDraft(e.target.value)}
+                    className={`min-w-0 flex-1 rounded-lg border px-2 py-1 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}
+                  />
+                  <AriaButton
+                    type="submit"
+                    isDisabled={!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(bgHexDraft.trim())}
+                    className="h-7 rounded-lg bg-[#6965db] px-2.5 text-[11px] font-semibold text-white"
+                  >
+                    Apply
+                  </AriaButton>
+                </form>
               </div>
 
               <div className={`h-px w-full ${divider}`} />
@@ -634,10 +716,10 @@ export default function App() {
                 <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Background Style</span>
                 <div className="grid grid-cols-4 gap-1.5">
                   {([
-                    { id: 'dots' as GridMode, label: 'Dotted', icon: <IconDots size={18} stroke={2} /> },
-                    { id: 'lines' as GridMode, label: 'Grid', icon: <IconBorderAll size={18} stroke={2} /> },
-                    { id: 'cross' as GridMode, label: 'Cross', icon: <IconPlus size={18} stroke={2} /> },
-                    { id: 'none' as GridMode, label: 'Plain', icon: <IconSquareDashed size={18} stroke={2} /> },
+                    { id: 'dots' as GridMode, label: 'Dotted', icon: <IconDots size={16} stroke={2} /> },
+                    { id: 'lines' as GridMode, label: 'Grid', icon: <IconBorderAll size={16} stroke={2} /> },
+                    { id: 'cross' as GridMode, label: 'Cross', icon: <IconPlus size={16} stroke={2} /> },
+                    { id: 'none' as GridMode, label: 'Plain', icon: <IconSquareDashed size={16} stroke={2} /> },
                   ]).map((opt) => {
                     const isSel = gridMode === opt.id;
                     return (
@@ -647,9 +729,10 @@ export default function App() {
                         onChange={() => store.setGridMode(opt.id)}
                         title={opt.label}
                         aria-label={opt.label}
-                        className={`h-10 w-full rounded-xl ${isSel ? activePill : hoverItem}`}
+                        className={`h-11 w-full flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${isSel ? activePill : hoverItem}`}
                       >
                         {opt.icon}
+                        <span>{opt.label}</span>
                       </AriaToggle>
                     );
                   })}
@@ -687,12 +770,23 @@ export default function App() {
             <IconMap2 size={20} stroke={2} />
           </AriaToggle>
 
-          <AriaButton
-            onPress={() => store.setTheme(isDark ? 'light' : 'dark')}
+          <AriaToggle
+            isSelected={isDark}
+            onChange={() => store.setTheme(isDark ? 'light' : 'dark')}
             title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+            aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
             className={`h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
           >
             {isDark ? <IconSun size={20} stroke={2} /> : <IconMoon size={20} stroke={2} />}
+          </AriaToggle>
+
+          <AriaButton
+            onPress={() => setShortcutsOpen(true)}
+            title="Keyboard Shortcuts (?)"
+            aria-label="Keyboard shortcuts"
+            className={`h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
+          >
+            <IconKeyboard size={20} stroke={2} />
           </AriaButton>
 
           <div className={`my-1 h-px w-6 shrink-0 ${divider}`} />
@@ -737,18 +831,34 @@ export default function App() {
                   <span className="opacity-65">High-resolution image</span>
                 </AriaButton>
               </div>
-              <div className="space-y-1 border-t border-current/15 pt-2" role="group" aria-label="Board backup and restore">
-                <h3 className="px-2 text-xs font-semibold">Board backup and restore</h3>
+              <AriaButton
+                onPress={() => void copyPngToClipboard()}
+                aria-label="Copy PNG to Clipboard"
+                className={`min-h-9 w-full gap-2 rounded-lg border border-current/20 px-3 text-xs font-semibold ${hoverItem}`}
+              >
+                <IconClipboard size={15} stroke={2} aria-hidden="true" />
+                <span>Copy PNG to Clipboard</span>
+              </AriaButton>
+              <div className="space-y-1.5 border-t border-current/15 pt-2.5" role="group" aria-label="Board backup and restore">
+                <h3 className="px-1 text-xs font-semibold opacity-75">Board backup and restore</h3>
                 <AriaButton
                   onPress={() => {
                     const document = getBoardDocument(useBoardStore.getState());
                     download(new Blob([writeBoardBackup(document)], { type: 'application/json' }), 'wireboard-pro.json');
                     closeExport();
                   }}
-                  className={`min-h-9 w-full !justify-start rounded-lg px-2 text-sm ${hoverItem}`}
-                >Download JSON Backup</AriaButton>
-                <AriaButton onPress={() => backupFileRef.current?.click()}
-                  className={`min-h-9 w-full !justify-start rounded-lg px-2 text-sm ${hoverItem}`}>Choose Backup File</AriaButton>
+                  className={`min-h-9 w-full !justify-start gap-2 rounded-lg border border-current/15 px-3 text-xs font-semibold ${hoverItem}`}
+                >
+                  <IconFileCode size={15} stroke={2} aria-hidden="true" />
+                  <span>Download JSON Backup</span>
+                </AriaButton>
+                <AriaButton
+                  onPress={() => backupFileRef.current?.click()}
+                  className={`min-h-9 w-full !justify-start gap-2 rounded-lg border border-current/15 px-3 text-xs font-semibold ${hoverItem}`}
+                >
+                  <IconUpload size={15} stroke={2} aria-hidden="true" />
+                  <span>Choose Backup File</span>
+                </AriaButton>
               </div>
               {pendingRestore && (
                 <div className="space-y-2 rounded-lg border border-current/20 p-3">
@@ -809,16 +919,18 @@ export default function App() {
       <AriaModal label="Command palette" isOpen={cmdOpen} onClose={() => setCmdOpen(false)} className={`${island} max-w-md p-3`}>
         {(() => {
           const q = cmdQuery.trim().toLowerCase();
-          const actions: { id: string; group: string; label: string; run: () => void }[] = [
-            { id: 'act-theme', group: 'Action', label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode', run: () => store.setTheme(isDark ? 'light' : 'dark') },
-            { id: 'act-sketch', group: 'Action', label: sketchMode ? 'Disable Low-Fi Sketch Mode' : 'Enable Low-Fi Sketch Mode', run: () => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); } },
-            { id: 'act-layers', group: 'Action', label: layersOpen ? 'Hide Layers Panel' : 'Open Layers Panel', run: () => layersOpen ? closeLayers() : openLayers(layersToggleRef.current) },
-            { id: 'act-page', group: 'Action', label: 'Add New Page', run: () => { store.addPage(); notify('New page created'); } },
-            { id: 'act-img', group: 'Action', label: 'Upload Image to Canvas', run: () => fileInputRef.current?.click() },
-            { id: 'act-fit', group: 'Action', label: 'Fit Canvas to Content', run: () => fitContent() },
-            { id: 'act-snap', group: 'Action', label: store.snapToGrid ? 'Disable Snap to Grid' : 'Enable Snap to Grid', run: () => store.toggleSnap() },
-            { id: 'act-grid', group: 'Action', label: 'Cycle Grid Style', run: () => store.cycleGrid() },
-            { id: 'act-export', group: 'Action', label: 'Export or restore board', run: () => setExportOpen(true) },
+          const actions: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [
+            { id: 'act-shortcuts', group: 'Help', shortcut: '?', label: 'Keyboard Shortcuts', run: () => setShortcutsOpen(true) },
+            { id: 'act-library', group: 'View', shortcut: 'W', label: drawerOpen ? 'Close Wireframe Library' : 'Open Wireframe Library', run: () => { setLayersOpen(false); setDrawerOpen((v) => !v); } },
+            { id: 'act-theme', group: 'Theme', label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode', run: () => store.setTheme(isDark ? 'light' : 'dark') },
+            { id: 'act-sketch', group: 'View', label: sketchMode ? 'Disable Low-Fi Sketch Mode' : 'Enable Low-Fi Sketch Mode', run: () => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); } },
+            { id: 'act-layers', group: 'View', shortcut: 'Enter', label: layersOpen ? 'Hide Layers Panel' : 'Open Layers Panel', run: () => layersOpen ? closeLayers() : openLayers(layersToggleRef.current) },
+            { id: 'act-page', group: 'Pages', label: 'Add New Page', run: () => { store.addPage(); notify('New page created'); } },
+            { id: 'act-img', group: 'Insert', shortcut: 'I', label: 'Upload Image to Canvas', run: () => fileInputRef.current?.click() },
+            { id: 'act-fit', group: 'View', shortcut: '0', label: 'Fit Canvas to Content', run: () => fitContent() },
+            { id: 'act-snap', group: 'Canvas', label: store.snapToGrid ? 'Disable Snap to Grid' : 'Enable Snap to Grid', run: () => store.toggleSnap() },
+            { id: 'act-grid', group: 'Canvas', label: 'Cycle Grid Style', run: () => store.cycleGrid() },
+            { id: 'act-export', group: 'File', label: 'Export or restore board', run: () => setExportOpen(true) },
             ...STARTER_FLOWS.map((flow) => ({
               id: `tpl-${flow.id}`, group: 'Flow', label: `Start from ${flow.command}`,
               run: () => requestPageAction({ kind: 'template', flow }, libraryRef.current),
@@ -830,7 +942,7 @@ export default function App() {
             label: `Insert ${name}`,
             run: () => { void insertWireframe(id); },
           }));
-          const all = [...actions, ...wfItems];
+          const all: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [...actions, ...wfItems];
           const matches = (q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.group.toLowerCase().includes(q)) : all).slice(0, 14);
           return (
             <div className="flex flex-col gap-2">
@@ -889,7 +1001,7 @@ export default function App() {
                     className={`flex cursor-pointer items-center justify-between rounded-lg px-2.5 py-2 text-left text-xs focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db] ${hoverItem}`}
                   >
                     <span className="font-medium">{m.label}</span>
-                    <span className="rounded bg-black/5 px-1.5 py-0.5 text-[10px] font-semibold opacity-60">{m.group}</span>
+                    <span className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${isDark ? 'bg-white/10 text-slate-300' : 'bg-black/5 text-slate-600'}`}>{m.shortcut || m.group}</span>
                   </button>
                 ))}
                 {matches.length === 0 && (
@@ -899,6 +1011,33 @@ export default function App() {
             </div>
           );
         })()}
+      </AriaModal>
+
+      <AriaModal label="Keyboard shortcuts" heading="Keyboard Shortcuts" isOpen={shortcutsOpen} onClose={() => setShortcutsOpen(false)} className={`${island} max-w-md p-4`}>
+        <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 text-xs">
+          {([
+            ['Select / Pan', '1 / 2'],
+            ['Pen / Pen Arrow', '3 / ⇧P'],
+            ['Highlighter / Eraser', 'M / E'],
+            ['Rect / Ellipse / Diamond', '4 / 5 / 6'],
+            ['Triangle / Callout', 'Y / C'],
+            ['Line / Arrow', 'L / 7'],
+            ['Text / Sticky Note', '8 / 9'],
+            ['Frame / Image / Laser', 'F / I / K'],
+            ['Wireframe Library', 'W'],
+            ['Command Palette', 'Ctrl+K'],
+            ['Select All / Undo / Redo', 'Ctrl+A / Z / ⇧Z'],
+            ['Fit / Zoom / Edit Text', '0 / ± / F2'],
+          ] as [string, string][]).map(([label, keys]) => (
+            <div key={label} className="flex items-center justify-between gap-2 py-0.5">
+              <span className="opacity-80">{label}</span>
+              <kbd className={`shrink-0 rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${isDark ? 'bg-white/10 text-slate-200' : 'bg-black/5 text-slate-700'}`}>{keys}</kbd>
+            </div>
+          ))}
+        </div>
+        <div className="mt-4 flex justify-end">
+          <AriaButton onPress={() => setShortcutsOpen(false)} className="h-8 rounded-lg bg-[#6965db] px-3 text-xs font-semibold text-white">Done</AriaButton>
+        </div>
       </AriaModal>
 
       {boardAction && (
