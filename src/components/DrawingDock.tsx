@@ -7,6 +7,7 @@ import {
   IconFrame,
   IconHandStop,
   IconHighlight,
+  IconMapPin,
   IconMessage,
   IconNote,
   IconPencil,
@@ -52,7 +53,8 @@ const TOOLS: ToolDef[] = [
   { id: 'line', icon: <IconSlash size={20} stroke={2} aria-hidden="true" />, label: 'Line (L)', keyHint: 'L' },
   { id: 'arrow', icon: <IconArrowUpRight size={20} stroke={2} aria-hidden="true" />, label: 'Arrow (7)', keyHint: '7' },
   { id: 'text', icon: <IconTypography size={20} stroke={2} aria-hidden="true" />, label: 'Text (8)', keyHint: '8' },
-  { id: 'sticky', icon: <IconNote size={20} stroke={2} aria-hidden="true" />, label: 'Sticky Note (9)', keyHint: '9', dividerAfter: true },
+  { id: 'sticky', icon: <IconNote size={20} stroke={2} aria-hidden="true" />, label: 'Sticky Note (9)', keyHint: '9' },
+  { id: 'pin', icon: <IconMapPin size={20} stroke={2} aria-hidden="true" />, label: 'Annotation Pin (N)', keyHint: 'N', dividerAfter: true },
   // Containers, Media & Presentation
   { id: 'frame', icon: <IconFrame size={20} stroke={2} aria-hidden="true" />, label: 'Frame / Section (F)', keyHint: 'F' },
   { id: 'image', icon: <IconPhoto size={20} stroke={2} aria-hidden="true" />, label: 'Upload Image (I)', keyHint: 'I' },

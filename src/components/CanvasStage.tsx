@@ -2,14 +2,14 @@ import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffe
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
-import { getBounds, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
+import { getAnchorPoint, getBounds, getConnectorMidpoint, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
 import { drawElement, roundRectPath, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
 import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
-import { HAND_FONTS, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
+import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
 
 export interface CanvasStageHandle {
   center: () => Point;
@@ -142,6 +142,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       }, 0);
     };
     const unsubscribe = useBoardStore.subscribe((state, previous) => {
+      if (state.tool !== previous.tool) requestPaintRef.current?.('scene');
       if (state.tool !== previous.tool || state.elements !== previous.elements) queue(state);
     });
     queue(useBoardStore.getState());
@@ -171,6 +172,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const spacePanRef = useRef(false);
+  const [spacePanning, setSpacePanning] = useState(false);
   const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pointerTypeRef = useRef<string | null>(null);
@@ -247,6 +250,36 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       fonts.removeEventListener('loadingdone', markDirty);
     };
   }, [markDirty]);
+
+  useEffect(() => {
+    const onSpaceDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (editingRef.current || target?.isContentEditable || target?.closest('input, textarea, select, button, [role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      if (!spacePanRef.current) {
+        spacePanRef.current = true;
+        setSpacePanning(true);
+      }
+    };
+    const releaseSpace = () => {
+      if (spacePanRef.current) {
+        spacePanRef.current = false;
+        setSpacePanning(false);
+      }
+    };
+    const onSpaceUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') releaseSpace();
+    };
+    window.addEventListener('keydown', onSpaceDown);
+    window.addEventListener('keyup', onSpaceUp);
+    window.addEventListener('blur', releaseSpace);
+    return () => {
+      window.removeEventListener('keydown', onSpaceDown);
+      window.removeEventListener('keyup', onSpaceUp);
+      window.removeEventListener('blur', releaseSpace);
+    };
+  }, []);
 
   useEffect(() => {
     const syncPendingCamera = () => {
@@ -366,6 +399,32 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const ox = h.id.includes('w') ? -5 : h.id.includes('e') ? 5 : 0;
       const oy = h.id.includes('n') ? -5 : h.id.includes('s') ? 5 : 0;
       if (Math.hypot(sx - (sp.x + ox), sy - (sp.y + oy)) <= 18) return h.id;
+    }
+    return null;
+  };
+
+  const canQuickConnect = (el: CanvasElement) =>
+    !el.locked && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(el.type);
+
+  const getQuickConnectScreenHandles = (el: CanvasElement, cam = camRef.current): { side: AnchorSide; sx: number; sy: number }[] => {
+    const b = getBounds(el);
+    const tl = worldToScreen(b.x, b.y, cam);
+    const br = worldToScreen(b.x + b.w, b.y + b.h, cam);
+    const cx = (tl.x + br.x) / 2;
+    const cy = (tl.y + br.y) / 2;
+    const gap = 26;
+    return [
+      { side: 'top', sx: cx, sy: tl.y - gap },
+      { side: 'right', sx: br.x + gap, sy: cy },
+      { side: 'bottom', sx: cx, sy: br.y + gap },
+      { side: 'left', sx: tl.x - gap, sy: cy },
+    ];
+  };
+
+  const hitQuickConnect = (el: CanvasElement, sx: number, sy: number): AnchorSide | null => {
+    if (!canQuickConnect(el)) return null;
+    for (const h of getQuickConnectScreenHandles(el)) {
+      if (Math.hypot(sx - h.sx, sy - h.sy) <= 11) return h.side;
     }
     return null;
   };
@@ -607,19 +666,40 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           ctx.strokeRect(tl.x - 3, tl.y - 3, br.x - tl.x + 6, br.y - tl.y + 6);
           ctx.setLineDash([]);
           if (sel.length === 1 && !el.locked && !['pen', 'pen-arrow', 'highlighter'].includes(el.type)) {
-            getHandles(el).forEach((h) => {
-              const sp = worldToScreen(h.x, h.y, cam);
-              const ox = h.id.includes('w') ? -3 : h.id.includes('e') ? 3 : 0;
-              const oy = h.id.includes('n') ? -3 : h.id.includes('s') ? 3 : 0;
-              const hs = h.id.length === 2 ? 10 : 8;
-              ctx.fillStyle = '#ffffff';
-              ctx.strokeStyle = '#4f46e5';
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.roundRect(sp.x + ox - hs / 2, sp.y + oy - hs / 2, hs, hs, 3);
-              ctx.fill();
-              ctx.stroke();
-            });
+            if (el.type !== 'pin') {
+              getHandles(el).forEach((h) => {
+                const sp = worldToScreen(h.x, h.y, cam);
+                const ox = h.id.includes('w') ? -3 : h.id.includes('e') ? 3 : 0;
+                const oy = h.id.includes('n') ? -3 : h.id.includes('s') ? 3 : 0;
+                const hs = h.id.length === 2 ? 10 : 8;
+                ctx.fillStyle = '#ffffff';
+                ctx.strokeStyle = '#4f46e5';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.roundRect(sp.x + ox - hs / 2, sp.y + oy - hs / 2, hs, hs, 3);
+                ctx.fill();
+                ctx.stroke();
+              });
+            }
+            if (canQuickConnect(el) && useBoardStore.getState().tool === 'select') {
+              getQuickConnectScreenHandles(el, cam).forEach(({ sx, sy }) => {
+                ctx.beginPath();
+                ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+                ctx.fillStyle = themeRef.current === 'dark' ? '#232329' : '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = '#6366f1';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(sx - 2.6, sy);
+                ctx.lineTo(sx + 2.6, sy);
+                ctx.moveTo(sx, sy - 2.6);
+                ctx.lineTo(sx, sy + 2.6);
+                ctx.strokeStyle = '#6366f1';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+              });
+            }
           }
         }
 
@@ -832,7 +912,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       (session.returnFocus?.isConnected ? session.returnFocus : canvasRef.current)?.focus();
     });
     const current = useBoardStore.getState();
-    const keepNewSticky = !commit && session.isNew && session.element.type === 'sticky';
+    const keepNewSticky = !commit && session.isNew && (session.element.type === 'sticky' || session.element.type === 'pin');
     if ((!commit && !keepNewSticky) || session.pageId !== current.activePageId) return;
     const updated = { ...session.element, text: editText };
     if (session.isNew) {
@@ -911,7 +991,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const wx = snapVal(w.x, store.snapToGrid);
     const wy = snapVal(w.y, store.snapToGrid);
 
-    if (store.tool === 'hand' || e.button === 1 || (e.pointerType === 'touch' && store.penOnlyDrawing)) {
+    if (store.tool === 'hand' || spacePanRef.current || e.button === 1 || (e.pointerType === 'touch' && store.penOnlyDrawing)) {
       interactRef.current = { type: 'pan', sx: pt.x, sy: pt.y, cam: { ...camRef.current } };
       return;
     }
@@ -926,11 +1006,41 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       if (store.selectedIds.length === 1) {
         const single = store.elements.find((e) => e.id === store.selectedIds[0]);
         if (single && !single.locked && !['pen', 'pen-arrow', 'highlighter'].includes(single.type)) {
-          const handle = hitHandle(single, pt.x, pt.y);
-          if (handle) {
-            const connector = single.type === 'line' || single.type === 'arrow';
-            interactRef.current = { type: 'resize', id: single.id, handle, orig: single, start: pt, connector };
+          const qcSide = hitQuickConnect(single, pt.x, pt.y);
+          if (qcSide) {
+            const anchorPt = getAnchorPoint(single, qcSide);
+            const findAnchor = (point: Point, radius: number) => anchorsFor(store.elements)(point, radius);
+            const arrowEl = makeEl('arrow', {
+              x: anchorPt.x,
+              y: anchorPt.y,
+              w: 0,
+              h: 0,
+              x2: anchorPt.x,
+              y2: anchorPt.y,
+              ...store.style,
+              arrowHead: store.style.arrowHead === 'none' ? 'arrow' : store.style.arrowHead,
+              startBind: { id: single.id, anchor: qcSide },
+            });
+            elsRef.current = [...store.elements, arrowEl];
+            markDirty();
+            interactRef.current = {
+              type: 'draw',
+              id: arrowEl.id,
+              element: arrowEl,
+              sw: anchorPt,
+              connector: true,
+              findAnchor,
+              quickConnect: true,
+            };
             return;
+          }
+          if (single.type !== 'pin') {
+            const handle = hitHandle(single, pt.x, pt.y);
+            if (handle) {
+              const connector = single.type === 'line' || single.type === 'arrow';
+              interactRef.current = { type: 'resize', id: single.id, handle, orig: single, start: pt, connector };
+              return;
+            }
           }
         }
       } else if (store.selectedIds.length >= 2) {
@@ -955,7 +1065,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           }
         }
         if (hit.locked) return;
-        interactRef.current = { type: 'move', sw: w, selectedIds: useBoardStore.getState().selectedIds };
+        interactRef.current = { type: 'move', sw: w, selectedIds: useBoardStore.getState().selectedIds, altClone: e.altKey };
       } else {
         store.setSelectedIds([]);
         interactRef.current = { type: 'marquee', sx: pt.x, sy: pt.y };
@@ -969,13 +1079,32 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       markDirty();
       return;
     }
+    if (store.tool === 'pin') {
+      const maxPin = store.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+      const el = makeEl('pin', {
+        x: wx - 14,
+        y: wy - 14,
+        w: 28,
+        h: 28,
+        stroke: '#ffffff',
+        fill: '#4f46e5',
+        fontSize: 12,
+        pinNumber: maxPin + 1,
+        text: '',
+      });
+      interactRef.current = { type: 'create-text', element: el };
+      return;
+    }
     if (store.tool === 'text' || store.tool === 'sticky') {
       const el = makeEl(store.tool, {
         x: wx - (store.tool === 'sticky' ? 85 : 0),
         y: wy - (store.tool === 'sticky' ? 75 : 0),
         w: 170, h: store.tool === 'sticky' ? 150 : 40,
         stroke: store.style.stroke, fill: store.tool === 'sticky' ? '#fef08a' : 'transparent',
-        fontSize: store.style.fontSize, text: '',
+        fontSize: store.style.fontSize,
+        fontWeight: store.style.fontWeight,
+        textAlign: store.style.textAlign,
+        text: '',
       });
       interactRef.current = { type: 'create-text', element: el };
       return;
@@ -1097,6 +1226,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       let dx = snapVal(w.x - it.sw.x, snap);
       let dy = snapVal(w.y - it.sw.y, snap);
       if (!it.move && w.x === it.sw.x && w.y === it.sw.y) return;
+      if (!it.move && it.altClone) {
+        const selSetInit = new Set<string>(it.selectedIds);
+        const selElsInit = elsRef.current.filter((el) => selSetInit.has(el.id) && !el.locked);
+        if (selElsInit.length > 0) {
+          const clones = duplicateElements(selElsInit, 0, elsRef.current);
+          const cloneIdSet = new Set(clones.map((c) => c.id));
+          const topCloneIds = clones.filter((c) => !c.parentFrameId || !cloneIdSet.has(c.parentFrameId)).map((c) => c.id);
+          elsRef.current = [...elsRef.current, ...clones];
+          it.selectedIds = topCloneIds.length > 0 ? topCloneIds : clones.map((c) => c.id);
+          it.clonedSelectionIds = it.selectedIds;
+          selRef.current = it.selectedIds;
+        }
+        it.altClone = false;
+      }
       const move: ReturnType<typeof prepareMove> = it.move ??= prepareMove(elsRef.current, it.selectedIds);
       const { draft: els, selSet, origMap, byId, connectors } = move;
       elsRef.current = els;
@@ -1315,6 +1458,11 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         applyAutoLayout(committed);
       }
       useBoardStore.getState().setElements(committed, true);
+      if (it.type === 'move' && Array.isArray(it.clonedSelectionIds)) {
+        useBoardStore.getState().setSelectedIds(it.clonedSelectionIds);
+      } else if (it.type === 'draw' && it.quickConnect) {
+        useBoardStore.getState().setSelectedIds([it.id]);
+      }
       elsRef.current = useBoardStore.getState().elements;
       if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
         // Adding a connector does not change any eligible anchor.
@@ -1332,7 +1480,18 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   };
 
   const editingElement = textSessionRef.current?.element;
-  const editorAnchor = editingElement && worldToScreen(editingElement.x, editingElement.y, camRef.current);
+  const editorAnchor = (() => {
+    if (!editingElement) return null;
+    if (editingElement.type === 'arrow' || editingElement.type === 'line') {
+      const mid = getConnectorMidpoint(editingElement);
+      const sp = worldToScreen(mid.x, mid.y, camRef.current);
+      return { x: sp.x - 110, y: sp.y - 26 };
+    }
+    if (editingElement.type === 'pin') {
+      return worldToScreen(editingElement.x + editingElement.w + 8, editingElement.y - 4, camRef.current);
+    }
+    return worldToScreen(editingElement.x, editingElement.y, camRef.current);
+  })();
   const editorWidth = Math.min(288, window.innerWidth - 16);
 
   const onInterruptedPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1377,7 +1536,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         aria-label="Board canvas"
         aria-describedby="canvas-keyboard"
         tabIndex={0}
-        className="block h-full w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db]"
+        className={`block h-full w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db] ${spacePanning ? 'cursor-grab active:cursor-grabbing' : ''}`}
         onKeyDown={(e) => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === 'Enter') {
@@ -1458,10 +1617,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       </p>
       {editingId && editorAnchor && (() => {
         const isSticky = editingElement?.type === 'sticky';
+        const isConnector = editingElement?.type === 'arrow' || editingElement?.type === 'line';
+        const isPin = editingElement?.type === 'pin';
         const zoom = camRef.current.zoom;
         const wPx = isSticky
           ? Math.max(140, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 170) * zoom)))
-          : editorWidth;
+          : isConnector
+            ? 220
+            : editorWidth;
         const hPx = isSticky
           ? Math.max(120, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 150) * zoom)))
           : undefined;
@@ -1474,6 +1637,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         return (
           <textarea
             aria-label="Element text"
+            placeholder={isConnector ? 'Flow label (e.g. On tap, Valid)...' : isPin ? 'Spec note (optional)...' : undefined}
             autoFocus
             value={editText}
             onChange={(e) => setEditText(e.target.value)}
@@ -1487,7 +1651,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             }}
             style={{
               fontFamily: editingElement?.fontFamily || activeFontFamily,
-              fontSize: isSticky ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px` : undefined,
+              fontSize: isSticky ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px` : isConnector || isPin ? '14px' : undefined,
+              fontWeight: editingElement?.fontWeight === 'bold' ? 700 : undefined,
+              textAlign: isConnector ? 'center' : (editingElement?.textAlign || undefined),
               width: wPx,
               height: hPx,
               backgroundColor: stickyBg,
@@ -1498,7 +1664,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             className={`fixed z-50 resize-none rounded-xl border-2 border-[#6965db] p-3 shadow-2xl outline-none ${
               isSticky ? 'leading-snug font-medium' : `text-lg ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
             }`}
-            rows={isSticky ? undefined : 4}
+            rows={isSticky ? undefined : isConnector ? 1 : isPin ? 2 : 4}
           />
         );
       })()}
@@ -1524,6 +1690,30 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             }`;
             return (
               <>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.copySelected();
+                  setContextMenu(null);
+                }}>
+                  <span>Copy</span>
+                  <span className="opacity-50">Ctrl+C</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.cutSelected();
+                  setContextMenu(null);
+                }}>
+                  <span>Cut</span>
+                  <span className="opacity-50">Ctrl+X</span>
+                </button>
+                {st.clipboard.length > 0 && (
+                  <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                    const center = screenToWorld(contextMenu.x, contextMenu.y, camRef.current);
+                    st.pasteClipboard(center);
+                    setContextMenu(null);
+                  }}>
+                    <span>Paste</span>
+                    <span className="opacity-50">Ctrl+V</span>
+                  </button>
+                )}
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
                   const copies = duplicateElements(selList, 24, st.elements);
                   st.setElements([...st.elements, ...copies], true);
@@ -1580,6 +1770,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             );
           })() : (
             <>
+              {useBoardStore.getState().clipboard.length > 0 && (
+                <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                  const center = screenToWorld(contextMenu.x, contextMenu.y, camRef.current);
+                  useBoardStore.getState().pasteClipboard(center);
+                  setContextMenu(null);
+                }}>
+                  <span>Paste Here</span>
+                  <span className="opacity-50">Ctrl+V</span>
+                </button>
+              )}
               <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
                 const st = useBoardStore.getState();
                 st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));

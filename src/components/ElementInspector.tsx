@@ -1,4 +1,7 @@
 import {
+  IconAlignCenter,
+  IconAlignLeft,
+  IconAlignRight,
   IconArrowDown,
   IconArrowRight,
   IconArrowsHorizontal,
@@ -8,6 +11,7 @@ import {
   IconArrowsVertical,
   IconArrowUp,
   IconBan,
+  IconBold,
   IconBorderCornerPill,
   IconBorderCornerRounded,
   IconBorderCornerSquare,
@@ -20,6 +24,9 @@ import {
   IconCircleHalf2,
   IconCopy,
   IconCornerUpRight,
+  IconDeviceDesktop,
+  IconDeviceMobile,
+  IconDeviceTablet,
   IconDiamond,
   IconDimensions,
   IconDropletHalf2,
@@ -65,6 +72,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
 import { SOFT_AUTUMN_COLORS } from '../theme/tokens';
+import { makeEl } from '../data/templates';
 import { getBounds, isEditableText, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
@@ -233,6 +241,8 @@ export const ElementInspector = memo(function ElementInspector({
   const curConn: ConnectorStyle = selectedEl ? (selectedEl.connectorStyle || 'straight') : store.style.connectorStyle;
   const curRadius = selectedEl ? (selectedEl.radius !== undefined ? selectedEl.radius : 10) : store.style.radius;
   const curFontSize = selectedEl ? (selectedEl.fontSize || 14) : store.style.fontSize;
+  const curFontWeight = selectedEl?.fontWeight ?? store.style.fontWeight ?? 'normal';
+  const curTextAlign = selectedEl?.textAlign ?? store.style.textAlign ?? 'left';
   const curOpacity = selectedEl ? (selectedEl.opacity ?? 1) : store.style.opacity;
 
   const alignSelected = (mode: 'left' | 'center-h' | 'right' | 'top' | 'middle-v' | 'bottom' | 'dist-h' | 'dist-v') => {
@@ -306,9 +316,9 @@ export const ElementInspector = memo(function ElementInspector({
   const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
   const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
   const canRound = isDefaultIdle || allTypes((type) => ['rect', 'callout', 'frame', 'sticky'].includes(type) || type.startsWith('wf-'));
-  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame'].includes(type) || type.startsWith('wf-'));
+  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin'].includes(type) || type.startsWith('wf-'));
   const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
-  const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter'].includes(selectedEl.type));
+  const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(selectedEl.type));
   const iconBtn = `h-10 w-10 shrink-0 rounded-xl ${hoverItem}`;
 
   return (
@@ -675,6 +685,35 @@ export const ElementInspector = memo(function ElementInspector({
                 </AriaToggle>
               ))}
             </div>
+            <div className="flex items-center justify-between border-t border-current/10 pt-2">
+              <AriaToggle
+                isSelected={curFontWeight === 'bold'}
+                onChange={(isSel) => store.updateStyle({ fontWeight: isSel ? 'bold' : 'normal' })}
+                title="Bold"
+                aria-label="Bold text"
+                className={`h-8 w-8 rounded-lg ${curFontWeight === 'bold' ? activePill : hoverItem}`}
+              >
+                <IconBold size={16} stroke={2.2} />
+              </AriaToggle>
+              <div className="flex items-center gap-1">
+                {([
+                  { id: 'left' as const, label: 'Align left', icon: <IconAlignLeft size={16} stroke={2} /> },
+                  { id: 'center' as const, label: 'Align center', icon: <IconAlignCenter size={16} stroke={2} /> },
+                  { id: 'right' as const, label: 'Align right', icon: <IconAlignRight size={16} stroke={2} /> },
+                ]).map((a) => (
+                  <AriaToggle
+                    key={a.id}
+                    isSelected={curTextAlign === a.id}
+                    onChange={() => store.updateStyle({ textAlign: a.id })}
+                    title={a.label}
+                    aria-label={a.label}
+                    className={`h-8 w-8 rounded-lg ${curTextAlign === a.id ? activePill : hoverItem}`}
+                  >
+                    {a.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
           </div>
         </AriaPopover>
       )}
@@ -735,7 +774,7 @@ export const ElementInspector = memo(function ElementInspector({
         <AriaSelect
           isDark={isDark}
           title={`Font: ${HAND_FONTS.find((f) => f.id === (selectedEl ? (HAND_FONTS.find((hf) => hf.family === selectedEl.fontFamily)?.id || store.canvasFont) : store.canvasFont))?.label || 'Font'}`}
-          aria-label="Handwritten font"
+          aria-label="Font family"
           selectedKey={selectedEl ? (HAND_FONTS.find((f) => f.family === selectedEl.fontFamily)?.id || store.canvasFont) : store.canvasFont}
           onSelectionChange={(key) => {
             const id = key as HandFontId;
@@ -754,6 +793,116 @@ export const ElementInspector = memo(function ElementInspector({
             style: { fontFamily: f.family, fontSize: '13px' },
           }))}
         />
+      )}
+
+      {/* Frame Size Presets (when Frame tool active or Frame selected) */}
+      {((selectedElsForGrp.length === 0 && store.tool === 'frame') || selectedEl?.type === 'frame') && (
+        <AriaPopover
+          isDark={isDark}
+          title="Screen size presets"
+          aria-label="Screen size presets"
+          triggerClassName={iconBtn}
+          popoverClassName="w-56 p-2.5"
+          trigger={<IconDeviceMobile size={20} stroke={2} />}
+        >
+          {(close) => {
+            const presets = [
+              { label: 'Mobile', sub: '390 × 844', w: 390, h: 844, icon: <IconDeviceMobile size={16} stroke={2} /> },
+              { label: 'Tablet', sub: '768 × 1024', w: 768, h: 1024, icon: <IconDeviceTablet size={16} stroke={2} /> },
+              { label: 'Desktop', sub: '1440 × 900', w: 1440, h: 900, icon: <IconDeviceDesktop size={16} stroke={2} /> },
+              { label: 'Desktop HD', sub: '1280 × 720', w: 1280, h: 720, icon: <IconDeviceDesktop size={16} stroke={2} /> },
+            ];
+            return (
+              <div className="flex flex-col gap-1 text-xs">
+                <span className="px-1.5 py-0.5 text-[11px] font-semibold opacity-65">
+                  {selectedEl?.type === 'frame' ? 'Resize Frame to Screen' : 'Insert Screen Frame'}
+                </span>
+                {presets.map((preset) => (
+                  <AriaButton
+                    key={preset.label}
+                    onPress={() => {
+                      const current = useBoardStore.getState();
+                      if (selectedEl?.type === 'frame') {
+                        const next = cloneElements(current.elements);
+                        const target = next.find((el) => el.id === selectedEl.id);
+                        if (target && !target.locked) {
+                          target.w = preset.w;
+                          target.h = preset.h;
+                          applyAutoLayout(next);
+                          syncBoundConnectors(next);
+                          store.setElements(next, true);
+                          notify(`Resized Frame to ${preset.label} (${preset.sub})`);
+                        }
+                      } else {
+                        const center = stageRef.current?.center() ?? { x: 400, y: 300 };
+                        const frameCount = current.elements.filter((x) => x.type === 'frame').length + 1;
+                        const frame = makeEl('frame', {
+                          x: Math.round(center.x - preset.w / 2),
+                          y: Math.round(center.y - preset.h / 2),
+                          w: preset.w,
+                          h: preset.h,
+                          stroke: current.style.stroke,
+                          fill: 'transparent',
+                          strokeWidth: current.style.strokeWidth,
+                          radius: 12,
+                          text: `${preset.label} ${frameCount}`,
+                        });
+                        store.setElements([...current.elements, frame], true);
+                        store.setSelectedIds([frame.id]);
+                        useBoardStore.getState().setTool('select');
+                        notify(`Added ${preset.label} Frame (${preset.sub})`);
+                      }
+                      close();
+                    }}
+                    className={`h-9 w-full justify-between rounded-xl px-2.5 ${hoverItem}`}
+                  >
+                    <span className="flex items-center gap-2 font-medium">
+                      {preset.icon}
+                      {preset.label}
+                    </span>
+                    <span className="font-mono text-[10px] opacity-60">{preset.sub}</span>
+                  </AriaButton>
+                ))}
+              </div>
+            );
+          }}
+        </AriaPopover>
+      )}
+
+      {/* Annotation Pin Number Stepper */}
+      {selectedEl?.type === 'pin' && (
+        <div className="flex items-center gap-0.5 px-1">
+          <AriaButton
+            onPress={() => {
+              const cur = selectedEl.pinNumber ?? 1;
+              if (cur <= 1) return;
+              store.setElements(
+                useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, pinNumber: cur - 1 } : el)),
+                true,
+              );
+            }}
+            title="Decrease pin number"
+            aria-label="Decrease pin number"
+            className={`h-7 w-7 rounded-lg ${hoverItem}`}
+          >
+            <IconMinus size={14} stroke={2} />
+          </AriaButton>
+          <span className="min-w-[26px] text-center font-mono text-xs font-bold">#{selectedEl.pinNumber ?? 1}</span>
+          <AriaButton
+            onPress={() => {
+              const cur = selectedEl.pinNumber ?? 1;
+              store.setElements(
+                useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, pinNumber: cur + 1 } : el)),
+                true,
+              );
+            }}
+            title="Increase pin number"
+            aria-label="Increase pin number"
+            className={`h-7 w-7 rounded-lg ${hoverItem}`}
+          >
+            <IconPlus size={14} stroke={2} />
+          </AriaButton>
+        </div>
       )}
 
       {selectedIds.length > 0 && <div className={`mx-1 h-6 w-px shrink-0 ${divider}`} />}

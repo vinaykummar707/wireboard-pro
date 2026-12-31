@@ -14,6 +14,7 @@ export type ToolType =
   | 'arrow'
   | 'text'
   | 'sticky'
+  | 'pin'
   | 'frame'
   | 'image'
   | 'laser';
@@ -24,7 +25,9 @@ export type ConnectorStyle = 'straight' | 'curved' | 'elbow';
 export type AnchorSide = 'top' | 'right' | 'bottom' | 'left';
 export type GridMode = 'dots' | 'lines' | 'cross' | 'none';
 export type ThemeMode = 'light' | 'dark';
-export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie';
+export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie' | 'sans' | 'mono';
+export type TextAlign = 'left' | 'center' | 'right';
+export type FontWeight = 'normal' | 'bold';
 
 export interface ConnectorBind {
   id: string;
@@ -49,6 +52,8 @@ export interface FrameAutoLayout {
 }
 
 export const HAND_FONTS: { id: HandFontId; label: string; family: string }[] = [
+  { id: 'sans', label: 'Clean Sans', family: '"Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
+  { id: 'mono', label: 'Monospace', family: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
   { id: 'patrick', label: 'Patrick Hand', family: '"Patrick Hand", "Segoe Print", cursive' },
   { id: 'caveat', label: 'Caveat', family: '"Caveat", "Bradley Hand", cursive' },
   { id: 'architects', label: 'Architects', family: '"Architects Daughter", "Chalkboard SE", cursive' },
@@ -105,6 +110,9 @@ export interface CanvasElement {
   radius?: number;
   fontSize?: number;
   fontFamily?: string;
+  fontWeight?: FontWeight;
+  textAlign?: TextAlign;
+  pinNumber?: number;
   text?: string;
   locked?: boolean;
   hidden?: boolean;
@@ -170,4 +178,6 @@ export interface StyleState {
   opacity: number;
   radius: number;
   fontSize: number;
+  fontWeight?: FontWeight;
+  textAlign?: TextAlign;
 }

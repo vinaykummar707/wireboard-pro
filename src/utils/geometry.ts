@@ -74,7 +74,7 @@ export function getAnchorPoint(el: CanvasElement, anchor: AnchorSide): Point {
 }
 
 const anchorSides: AnchorSide[] = ['top', 'right', 'bottom', 'left'];
-const nonAnchorTypes = new Set(['line', 'arrow', 'pen', 'pen-arrow', 'highlighter']);
+const nonAnchorTypes = new Set(['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin']);
 type ConnectorAnchor = Point & { bind: ConnectorBind };
 
 export function nearestConnectorAnchor(elements: CanvasElement[], point: Point, threshold: number): ConnectorAnchor | null {
@@ -195,6 +195,12 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
   if (el.type === 'line' || el.type === 'arrow') {
     const x2 = el.x2 ?? el.x + el.w;
     const y2 = el.y2 ?? el.y + el.h;
+    if (el.text && el.text.trim()) {
+      const mid = getConnectorMidpoint(el);
+      const halfW = Math.max(28, el.text.trim().length * ((el.fontSize || 12) * 0.34) + 12);
+      const halfH = Math.max(12, (el.fontSize || 12) * 0.85);
+      if (Math.abs(wx - mid.x) <= halfW + pad && Math.abs(wy - mid.y) <= halfH + pad) return true;
+    }
     if (el.connectorStyle === 'elbow') {
       const mx = (el.x + x2) / 2;
       return (
@@ -250,7 +256,33 @@ export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: 
   return undefined;
 }
 
+export function getConnectorMidpoint(el: CanvasElement): Point {
+  const x2 = el.x2 ?? el.x + el.w;
+  const y2 = el.y2 ?? el.y + el.h;
+  if (el.connectorStyle === 'curved') {
+    const dx = (x2 - el.x) * 0.5;
+    const c1x = el.x + dx;
+    const c1y = el.y;
+    const c2x = x2 - dx;
+    const c2y = y2;
+    return {
+      x: 0.125 * el.x + 0.375 * c1x + 0.375 * c2x + 0.125 * x2,
+      y: 0.125 * el.y + 0.375 * c1y + 0.375 * c2y + 0.125 * y2,
+    };
+  }
+  return { x: (el.x + x2) / 2, y: (el.y + y2) / 2 };
+}
+
 export function isEditableText(el?: CanvasElement | null): boolean {
   if (!el) return false;
-  return el.type === 'text' || el.type === 'sticky' || el.type === 'callout' || el.type === 'frame' || el.type.startsWith('wf-');
+  return (
+    el.type === 'text' ||
+    el.type === 'sticky' ||
+    el.type === 'callout' ||
+    el.type === 'frame' ||
+    el.type === 'arrow' ||
+    el.type === 'line' ||
+    el.type === 'pin' ||
+    el.type.startsWith('wf-')
+  );
 }

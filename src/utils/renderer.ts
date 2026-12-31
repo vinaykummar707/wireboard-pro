@@ -1,5 +1,5 @@
 import type { ArrowHead, Bounds, CanvasElement, Point, StrokeStyle, ThemeMode } from '../types/canvas';
-import { getBounds } from './geometry';
+import { getBounds, getConnectorMidpoint } from './geometry';
 import { vectorPath, vectorTransform } from './vectorPath';
 import type { drawMidFiWireframe } from './renderMidFiWireframe';
 
@@ -301,9 +301,13 @@ export function drawElement(
     }
     if (editingId !== el.id && el.text) {
       const cf = el.fontSize || 13;
+      const cw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
+      const ca = el.textAlign || 'left';
+      const cMaxW = Math.max(40, b.w - 24);
+      const cx = ca === 'center' ? b.x + 12 + cMaxW / 2 : ca === 'right' ? b.x + 12 + cMaxW : b.x + 12;
       c.fillStyle = isDark && fill === 'transparent' ? '#f1f5f9' : '#0f172a';
-      c.font = `600 ${cf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, el.text, b.x + 12, b.y + 12, Math.max(40, b.w - 24), cf * 1.32);
+      c.font = `${cw} ${cf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, el.text, cx, b.y + 12, cMaxW, cf * 1.32, ca);
     }
   } else if (el.type === 'line' || el.type === 'arrow') {
     const x2 = el.x2 ?? el.x + el.w;
@@ -352,6 +356,69 @@ export function drawElement(
     drawHead(c, x2, y2, endAngle, head, sw, stroke);
     if (head === 'double') {
       drawHead(c, el.x, el.y, startAngle, 'arrow', sw, stroke);
+    }
+    if (editingId !== el.id && el.text && el.text.trim()) {
+      const label = el.text.trim();
+      const mid = getConnectorMidpoint(el);
+      const lf = Math.max(11, Math.min(20, el.fontSize || 12));
+      const lw = el.fontWeight === 'bold' ? '700' : '600';
+      c.font = `${lw} ${lf}px ${ACTIVE_FONT}`;
+      const textW = c.measureText(label).width;
+      const padX = 10;
+      const pillW = Math.max(36, textW + padX * 2);
+      const pillH = Math.max(22, lf + 10);
+      roundRectPath(c, mid.x - pillW / 2, mid.y - pillH / 2, pillW, pillH, pillH / 2);
+      c.fillStyle = isDark ? '#1e1e26' : '#ffffff';
+      c.fill();
+      c.strokeStyle = isDark ? '#3f3f52' : '#cbd5e1';
+      c.lineWidth = 1.25;
+      c.stroke();
+      c.fillStyle = isDark ? '#f1f5f9' : '#0f172a';
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(label, mid.x, mid.y + 0.5);
+    }
+  } else if (el.type === 'pin') {
+    const r = Math.max(13, Math.min(b.w, b.h) / 2);
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    c.shadowColor = 'rgba(15, 23, 42, 0.22)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 8;
+    c.shadowOffsetY = 2;
+    c.beginPath();
+    c.arc(cx, cy, r, 0, Math.PI * 2);
+    c.fillStyle = fill !== 'transparent' ? fill : '#4f46e5';
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = '#ffffff';
+    c.lineWidth = 2.25;
+    c.stroke();
+    const numLabel = String(el.pinNumber ?? 1);
+    c.fillStyle = '#ffffff';
+    c.font = `700 ${Math.max(11, Math.round(r * 0.92))}px "Inter", system-ui, sans-serif`;
+    c.textAlign = 'center';
+    c.textBaseline = 'middle';
+    c.fillText(numLabel, cx, cy + 0.5);
+    if (editingId !== el.id && el.text && el.text.trim()) {
+      const note = el.text.trim();
+      const nf = Math.max(11, Math.min(18, el.fontSize || 12));
+      const nw = el.fontWeight === 'bold' ? '700' : '500';
+      c.font = `${nw} ${nf}px ${ACTIVE_FONT}`;
+      const lines = note.split('\n');
+      const maxLineW = Math.min(240, Math.max(...lines.map((ln) => c.measureText(ln).width), 48));
+      const lineH = nf * 1.32;
+      const boxW = maxLineW + 18;
+      const boxH = Math.max(26, lines.length * lineH + 10);
+      const bx = cx + r + 8;
+      const by = cy - boxH / 2;
+      roundRectPath(c, bx, by, boxW, boxH, 8);
+      c.fillStyle = isDark ? '#232329' : '#ffffff';
+      c.fill();
+      c.strokeStyle = isDark ? '#3f3f52' : '#cbd5e1';
+      c.lineWidth = 1.25;
+      c.stroke();
+      c.fillStyle = isDark ? '#f1f5f9' : '#0f172a';
+      drawWrappedText(c, note, bx + 9, by + 6, maxLineW, lineH, 'left');
     }
   } else if (el.type === 'frame') {
     const radF = el.radius !== undefined ? el.radius : 12;
@@ -421,8 +488,12 @@ export function drawElement(
           c.fillText(line, b.x + offsetX, b.y + offsetY + i * fsize * 1.28, maxWidth);
         });
       } else {
-        c.font = `600 ${fsize}px ${ACTIVE_FONT}`;
-        drawWrappedText(c, el.text || 'Text', b.x + 2, b.y + 2, Math.max(60, b.w), fsize * 1.28);
+        const tw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
+        const ta = el.textAlign || 'left';
+        const tMaxW = Math.max(60, b.w);
+        const tx = ta === 'center' ? b.x + tMaxW / 2 : ta === 'right' ? b.x + tMaxW : b.x + 2;
+        c.font = `${tw} ${fsize}px ${ACTIVE_FONT}`;
+        drawWrappedText(c, el.text || 'Text', tx, b.y + 2, tMaxW, fsize * 1.28, ta);
       }
     }
   } else if (el.type === 'sticky') {
@@ -452,9 +523,13 @@ export function drawElement(
     }
     if (editingId !== el.id) {
       const sf = el.fontSize || 14;
+      const swWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '500';
+      const sa = el.textAlign || 'left';
+      const sMaxW = Math.max(40, b.w - 28);
+      const sx = sa === 'center' ? b.x + 14 + sMaxW / 2 : sa === 'right' ? b.x + 14 + sMaxW : b.x + 14;
       c.fillStyle = isDark && fill === '#1e293b' ? '#f8fafc' : '#1e293b';
-      c.font = `500 ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, el.text || 'Sticky note', b.x + 14, b.y + 14, Math.max(40, b.w - 28), sf * 1.35);
+      c.font = `${swWeight} ${sf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, el.text || 'Sticky note', sx, b.y + 14, sMaxW, sf * 1.35, sa);
     }
   } else if (el.type.startsWith('wf-')) {
     drawWireframe(c, el, b, stroke, fill, sw, dash, editingId === el.id, isDark, ACTIVE_FONT);

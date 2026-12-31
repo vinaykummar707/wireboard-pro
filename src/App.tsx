@@ -68,12 +68,14 @@ const PRIMITIVE_LABELS: Record<string, string> = {
   highlighter: 'Highlighter',
   text: 'Text',
   sticky: 'Sticky Note',
+  pin: 'Annotation Pin',
   frame: 'Frame',
   image: 'Image',
 };
 
 function layerName(el: CanvasElement) {
-  const name = WIREFRAME_NAMES[el.type] ?? PRIMITIVE_LABELS[el.type] ?? el.type.replace(/-/g, ' ');
+  const baseName = WIREFRAME_NAMES[el.type] ?? PRIMITIVE_LABELS[el.type] ?? el.type.replace(/-/g, ' ');
+  const name = el.type === 'pin' ? `Pin #${el.pinNumber ?? 1}` : baseName;
   const title = el.text?.split('\n').find((line) => line.trim())?.trim();
   return title ? `${title} (${name})` : name;
 }
@@ -146,6 +148,7 @@ export default function App() {
   const backupReadRef = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const copiedSinceFocusRef = useRef(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [layersFocus, setLayersFocus] = useState<{ id: string | null }>({ id: null });
   const layersToggleRef = useRef<HTMLButtonElement | null>(null);
@@ -267,25 +270,47 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const onWindowFocus = () => {
+      copiedSinceFocusRef.current = false;
+    };
     const onPaste = (e: ClipboardEvent) => {
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (target?.isContentEditable || target?.closest('input, textarea, select, [role="dialog"], [role="alertdialog"]')) return;
+      const st = useBoardStore.getState();
+      if (copiedSinceFocusRef.current && st.clipboard.length > 0) {
+        e.preventDefault();
+        const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera);
+        const count = st.pasteClipboard(center);
+        if (count > 0) notify(`Pasted ${count} ${count === 1 ? 'element' : 'elements'}`);
+        return;
+      }
       const items = e.clipboardData?.items;
-      if (!items) return;
-      for (let i = 0; i < items.length; i++) {
-        if (items[i].type.startsWith('image/')) {
-          const f = items[i].getAsFile();
-          if (f) {
-            e.preventDefault();
-            insertImageFromFile(f);
-            break;
+      if (items) {
+        for (let i = 0; i < items.length; i++) {
+          if (items[i].type.startsWith('image/')) {
+            const f = items[i].getAsFile();
+            if (f) {
+              e.preventDefault();
+              insertImageFromFile(f);
+              return;
+            }
           }
         }
       }
+      if (st.clipboard.length > 0) {
+        e.preventDefault();
+        const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera);
+        const count = st.pasteClipboard(center);
+        if (count > 0) notify(`Pasted ${count} ${count === 1 ? 'element' : 'elements'}`);
+      }
     };
+    window.addEventListener('focus', onWindowFocus);
     window.addEventListener('paste', onPaste);
     return () => {
+      window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('paste', onPaste);
     };
-  }, [insertImageFromFile]);
+  }, [insertImageFromFile, notify]);
 
   const openLayers = useCallback((origin: HTMLElement | null) => {
     layersReturnRef.current = origin;
@@ -317,6 +342,25 @@ export default function App() {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
         e.preventDefault();
         st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'c' && st.selectedIds.length > 0) {
+        e.preventDefault();
+        const count = st.copySelected();
+        if (count > 0) {
+          copiedSinceFocusRef.current = true;
+          notify(`Copied ${count} ${count === 1 ? 'element' : 'elements'}`);
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'x' && st.selectedIds.length > 0) {
+        e.preventDefault();
+        stageRef.current?.cancelPointer();
+        const count = st.cutSelected();
+        if (count > 0) {
+          copiedSinceFocusRef.current = true;
+          notify(`Cut ${count} ${count === 1 ? 'element' : 'elements'}`);
+        }
         return;
       }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
@@ -361,7 +405,7 @@ export default function App() {
         'y': 'triangle', 'c': 'callout',
         '7': 'arrow', 'a': 'arrow', 'l': 'line',
         '8': 'text', 't': 'text',
-        '9': 'sticky', 'e': 'eraser',
+        '9': 'sticky', 'n': 'pin', 'e': 'eraser',
         'f': 'frame', 'k': 'laser',
       };
       if (e.key.toLowerCase() === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) {
@@ -376,7 +420,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [removeElements]);
+  }, [notify, removeElements]);
 
   const insertWireframe = async (defId: string) => {
     const pageId = useBoardStore.getState().activePageId;
@@ -926,6 +970,19 @@ export default function App() {
             { id: 'act-sketch', group: 'View', label: sketchMode ? 'Disable Low-Fi Sketch Mode' : 'Enable Low-Fi Sketch Mode', run: () => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); } },
             { id: 'act-layers', group: 'View', shortcut: 'Enter', label: layersOpen ? 'Hide Layers Panel' : 'Open Layers Panel', run: () => layersOpen ? closeLayers() : openLayers(layersToggleRef.current) },
             { id: 'act-page', group: 'Pages', label: 'Add New Page', run: () => { store.addPage(); notify('New page created'); } },
+            { id: 'act-pin', group: 'Insert', shortcut: 'N', label: 'Add Annotation Pin', run: () => store.setTool('pin') },
+            { id: 'act-frame-mobile', group: 'Insert', label: 'Insert Mobile Frame (390×844)', run: () => {
+              const cur = useBoardStore.getState();
+              const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, cur.camera);
+              const frame = makeEl('frame', { x: Math.round(center.x - 195), y: Math.round(center.y - 422), w: 390, h: 844, fill: 'transparent', radius: 12, text: `Mobile ${cur.elements.filter((x) => x.type === 'frame').length + 1}` });
+              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); notify('Added Mobile Frame (390×844)');
+            } },
+            { id: 'act-frame-desktop', group: 'Insert', label: 'Insert Desktop Frame (1440×900)', run: () => {
+              const cur = useBoardStore.getState();
+              const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, cur.camera);
+              const frame = makeEl('frame', { x: Math.round(center.x - 720), y: Math.round(center.y - 450), w: 1440, h: 900, fill: 'transparent', radius: 12, text: `Desktop ${cur.elements.filter((x) => x.type === 'frame').length + 1}` });
+              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); notify('Added Desktop Frame (1440×900)');
+            } },
             { id: 'act-img', group: 'Insert', shortcut: 'I', label: 'Upload Image to Canvas', run: () => fileInputRef.current?.click() },
             { id: 'act-fit', group: 'View', shortcut: '0', label: 'Fit Canvas to Content', run: () => fitContent() },
             { id: 'act-snap', group: 'Canvas', label: store.snapToGrid ? 'Disable Snap to Grid' : 'Enable Snap to Grid', run: () => store.toggleSnap() },
@@ -1022,8 +1079,10 @@ export default function App() {
             ['Rect / Ellipse / Diamond', '4 / 5 / 6'],
             ['Triangle / Callout', 'Y / C'],
             ['Line / Arrow', 'L / 7'],
-            ['Text / Sticky Note', '8 / 9'],
+            ['Text / Sticky / Pin', '8 / 9 / N'],
             ['Frame / Image / Laser', 'F / I / K'],
+            ['Hold to Pan / Clone Drag', 'Space / Alt+Drag'],
+            ['Copy / Cut / Paste', 'Ctrl+C / X / V'],
             ['Wireframe Library', 'W'],
             ['Command Palette', 'Ctrl+K'],
             ['Select All / Undo / Redo', 'Ctrl+A / Z / ⇧Z'],

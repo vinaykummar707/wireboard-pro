@@ -6,6 +6,7 @@ import {
   type CanvasElement,
   type GridMode,
   type HandFontId,
+  type Point,
   type StyleState,
   type ThemeMode,
   type ToolType,
@@ -15,7 +16,8 @@ import { readPersistedBoard, type PersistedBoard } from './boardStorage';
 import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
 import { createIndexedBoardStorage } from './indexedBoardPersistence';
 import { shareElements } from './shareElements';
-import { duplicateElements } from '../utils/boardElements';
+import { deleteElements, duplicateElements } from '../utils/boardElements';
+import { getBounds } from '../utils/geometry';
 
 const storage = createIndexedBoardStorage();
 const RECOVERY_KEY = 'wireboard-pro-pending-save';
@@ -144,6 +146,9 @@ interface BoardStore {
   historyIdx: number;
   pages: BoardPage[];
   activePageId: string;
+  clipboard: CanvasElement[];
+  clipboardSourcePageId: string | null;
+  pasteCount: number;
   saveError: boolean;
   loadWarning: string | null;
 
@@ -173,6 +178,9 @@ interface BoardStore {
   duplicatePage: (id: string) => void;
   reorderPage: (id: string, delta: -1 | 1) => void;
   deletePage: (id: string) => void;
+  copySelected: () => number;
+  cutSelected: () => number;
+  pasteClipboard: (viewportCenter?: Point) => number;
   restoreBoard: (board: PersistedBoard) => void;
 }
 
@@ -246,11 +254,16 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     opacity: 1,
     radius: 10,
     fontSize: 18,
+    fontWeight: 'normal',
+    textAlign: 'left',
   },
   history: [defaultPage.elements],
   historyIdx: 0,
   pages: [defaultPage],
   activePageId: defaultPage.id,
+  clipboard: [],
+  clipboardSourcePageId: null,
+  pasteCount: 0,
   saveError: false,
   loadWarning: null,
 
@@ -474,6 +487,61 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
       set({ pages: nextPages });
     }
     scheduleSave();
+  },
+
+  copySelected: () => {
+    const { elements, selectedIds, activePageId } = get();
+    if (selectedIds.length === 0) return 0;
+    const selSet = new Set(selectedIds);
+    const selected = elements.filter((el) => selSet.has(el.id));
+    if (selected.length === 0) return 0;
+    const snapshot = duplicateElements(selected, 0, elements);
+    set({ clipboard: snapshot, clipboardSourcePageId: activePageId, pasteCount: 0 });
+    return snapshot.length;
+  },
+
+  cutSelected: () => {
+    const copied = get().copySelected();
+    if (copied === 0) return 0;
+    const { elements, selectedIds } = get();
+    const next = deleteElements(elements, new Set(selectedIds));
+    get().setElements(next, true);
+    get().setSelectedIds([]);
+    return copied;
+  },
+
+  pasteClipboard: (viewportCenter) => {
+    const { clipboard, clipboardSourcePageId, pasteCount, activePageId, elements } = get();
+    if (clipboard.length === 0) return 0;
+    const samePage = clipboardSourcePageId === activePageId;
+    const step = 24 * (samePage ? pasteCount + 1 : pasteCount);
+    let copies = duplicateElements(clipboard, samePage ? step : 0, clipboard);
+    if (!samePage && viewportCenter && copies.length > 0) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const el of copies) {
+        const b = getBounds(el);
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.w);
+        maxY = Math.max(maxY, b.y + b.h);
+      }
+      const dx = Math.round(viewportCenter.x - (minX + maxX) / 2 + step);
+      const dy = Math.round(viewportCenter.y - (minY + maxY) / 2 + step);
+      copies = copies.map((el) => ({
+        ...el,
+        x: el.x + dx,
+        y: el.y + dy,
+        x2: el.x2 === undefined ? undefined : el.x2 + dx,
+        y2: el.y2 === undefined ? undefined : el.y2 + dy,
+        points: el.points?.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+      }));
+    }
+    const nextElements = [...elements, ...copies];
+    get().setElements(nextElements, true);
+    const copyIds = new Set(copies.map((el) => el.id));
+    const topIds = copies.filter((el) => !el.parentFrameId || !copyIds.has(el.parentFrameId)).map((el) => el.id);
+    set({ selectedIds: topIds.length > 0 ? topIds : copies.map((el) => el.id), pasteCount: pasteCount + 1 });
+    return copies.length;
   },
 
   restoreBoard: (board) => {
