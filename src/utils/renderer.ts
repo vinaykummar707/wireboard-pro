@@ -16,6 +16,14 @@ export type DrawingContext = Pick<CanvasRenderingContext2D,
   paintVector?: (path: string, matrix: ReturnType<typeof vectorTransform>, fill: boolean, stroke: boolean) => void;
 };
 
+function isDarkInkColor(hex: string): boolean {
+  const m = /^#([0-9a-f]{6})$/i.exec(hex.trim());
+  if (!m) return false;
+  const n = parseInt(m[1], 16);
+  const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+  return (0.299 * r + 0.587 * g + 0.114 * b) < 75;
+}
+
 function sketchJit(seed: number): number {
   const s = Math.sin(seed * 12.9898 + 78.233) * 43758.5453;
   return (s - Math.floor(s)) * 2 - 1;
@@ -172,7 +180,7 @@ export function drawElement(
   const ACTIVE_FONT = el.fontFamily || defaultFont || CANVAS_FONT;
   const noStroke = el.stroke === 'transparent';
   let stroke = noStroke ? 'transparent' : (el.stroke || (isDark ? '#e3e3ea' : '#0f172a'));
-  if (isDark && (stroke === '#0f172a' || stroke === '#334155')) {
+  if (isDark && isDarkInkColor(stroke)) {
     stroke = el.type.startsWith('wf-') ? '#484857' : '#e3e3ea';
   }
   const fill = el.fill || 'transparent';
@@ -391,7 +399,9 @@ export function drawElement(
   } else if (el.type === 'text') {
     if (editingId !== el.id) {
       const fsize = el.fontSize || 18;
-      c.fillStyle = el.textPlacement ? el.stroke : stroke;
+      c.fillStyle = el.textPlacement
+        ? (isDark && isDarkInkColor(el.stroke) ? '#e3e3ea' : el.stroke)
+        : stroke;
       if (el.textPlacement) {
         const { align, offsetX, offsetY, weight, maxWidth } = el.textPlacement;
         c.font = `${weight} ${fsize}px ${ACTIVE_FONT}`;

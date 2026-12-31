@@ -239,6 +239,14 @@ export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: 
     const element = elements[i];
     if ((!skipLocked || !element.locked) && hitTestElement(element, point.x, point.y, zoom)) return element;
   }
+  // Fallback: allow selecting transparent frames by clicking inside their empty interior
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const element = elements[i];
+    if (element.type !== 'frame' || element.hidden || element.containerOnly) continue;
+    if (skipLocked && element.locked) continue;
+    const b = getBounds(element);
+    if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
+  }
   return undefined;
 }
 

@@ -12,7 +12,11 @@ import {
   IconBorderCornerRounded,
   IconBorderCornerSquare,
   IconBoxAlignTopLeft,
+  IconChevronDown,
+  IconChevronUp,
   IconCircle,
+  IconCrop,
+  IconEraser,
   IconCircleHalf2,
   IconCopy,
   IconCornerUpRight,
@@ -37,6 +41,7 @@ import {
   IconLayoutRows,
   IconLineDashed,
   IconLineDotted,
+  IconLink,
   IconLinkOff,
   IconLock,
   IconLockOpen,
@@ -55,13 +60,13 @@ import {
   IconWand,
   IconWriting,
 } from '@tabler/icons-react';
-import { memo, type RefObject } from 'react';
+import { memo, useState, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
 import { SOFT_AUTUMN_COLORS } from '../theme/tokens';
 import { getBounds, isEditableText, syncBoundConnectors } from '../utils/geometry';
-import { cloneElements, detachFromFrame, duplicateElements } from '../utils/boardElements';
+import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
 import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
 import {
@@ -114,6 +119,7 @@ export const ElementInspector = memo(function ElementInspector({
     const ids = new Set(selectedIds);
     return elements.filter((element) => ids.has(element.id));
   }));
+  const [aspectLock, setAspectLock] = useState(false);
   const { selectedIds } = store;
   const parentId = selectedElsForGrp.length === 1 ? selectedElsForGrp[0].parentFrameId : undefined;
   const parentAutoFrame = useBoardStore((state) => parentId
@@ -216,7 +222,10 @@ export const ElementInspector = memo(function ElementInspector({
     if (next !== elements) store.setElements(next, true);
   };
 
-  const curStroke = selectedEl ? selectedEl.stroke : store.style.stroke;
+  const isHighlighterTool = !selectedEl && store.tool === 'highlighter';
+  const curStroke = selectedEl
+    ? selectedEl.stroke
+    : (isHighlighterTool && store.style.stroke === '#0f172a' ? '#facc15' : store.style.stroke);
   const curFill = selectedEl ? selectedEl.fill : store.style.fill;
   const curWidth = selectedEl ? (selectedEl.strokeWidth || 2) : store.style.strokeWidth;
   const curDash = selectedEl ? (selectedEl.strokeStyle || 'solid') : store.style.strokeStyle;
@@ -288,16 +297,17 @@ export const ElementInspector = memo(function ElementInspector({
 
   // When nothing is selected under Select/Hand, show default Excalidraw style controls;
   // when a specific element or drawing tool is active, filter to applicable style controls.
-  const isDefaultIdle = selectedElsForGrp.length === 0 && ['select', 'hand', 'eraser', 'laser', 'image'].includes(store.tool);
+  const isToolOnlyUtility = selectedElsForGrp.length === 0 && (store.tool === 'eraser' || store.tool === 'laser');
+  const isDefaultIdle = selectedElsForGrp.length === 0 && ['select', 'hand', 'image'].includes(store.tool);
   const types = selectedElsForGrp.length ? selectedElsForGrp.map((item) => item.type) : [store.tool];
   const allTypes = (test: (type: string) => boolean) => types.every(test);
-  const canStyle = isDefaultIdle || allTypes((type) => type !== 'image');
+  const canStyle = !isToolOnlyUtility && (isDefaultIdle || allTypes((type) => type !== 'image'));
   const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text'].includes(type)));
   const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
   const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
   const canRound = isDefaultIdle || allTypes((type) => ['rect', 'callout', 'frame', 'sticky'].includes(type) || type.startsWith('wf-'));
   const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame'].includes(type) || type.startsWith('wf-'));
-  const canOpacity = isDefaultIdle || canStyle || selectedIds.length > 0;
+  const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
   const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter'].includes(selectedEl.type));
   const iconBtn = `h-10 w-10 shrink-0 rounded-xl ${hoverItem}`;
 
@@ -307,6 +317,22 @@ export const ElementInspector = memo(function ElementInspector({
       style={{ WebkitOverflowScrolling: 'touch' }}
       className={`pointer-events-auto flex max-w-full min-w-0 items-center gap-1 overflow-x-auto touch-pan-x no-scrollbar rounded-2xl border p-2 ${island}`}
     >
+      {isToolOnlyUtility && (
+        <div className="flex items-center gap-2 px-2.5 py-1.5 text-xs font-medium opacity-80">
+          {store.tool === 'eraser' ? (
+            <>
+              <IconEraser size={16} stroke={2} className="shrink-0" />
+              <span>Object Eraser · Drag over strokes or shapes to erase</span>
+            </>
+          ) : (
+            <>
+              <IconPointFilled size={16} className="shrink-0 text-rose-500" />
+              <span>Laser Pointer · Ephemeral presentation trail</span>
+            </>
+          )}
+        </div>
+      )}
+
       {/* Stroke Color */}
       {canStyle && (
         <AriaPopover
@@ -319,7 +345,10 @@ export const ElementInspector = memo(function ElementInspector({
             curStroke === 'transparent' ? (
               <IconBan size={20} stroke={2} className="opacity-65" />
             ) : (
-              <span className="h-5 w-5 rounded-md border border-black/15 shadow-xs" style={{ backgroundColor: curStroke }} />
+              <span
+                className={`h-5 w-5 rounded-md border shadow-xs ${isDark ? 'border-white/30' : 'border-black/15'}`}
+                style={{ backgroundColor: curStroke, opacity: isHighlighterTool ? 0.65 : 1 }}
+              />
             )
           }
         >
@@ -824,19 +853,20 @@ export const ElementInspector = memo(function ElementInspector({
                         <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Direction</span>
                         <div className="grid grid-cols-3 gap-1.5">
                           {([
-                            ['vertical', 'Vertical Stack', <IconLayoutRows size={18} stroke={2} />],
-                            ['horizontal', 'Horizontal Row', <IconLayoutColumns size={18} stroke={2} />],
-                            ['wrap', 'Wrap Grid', <IconLayoutGrid size={18} stroke={2} />],
-                          ] as [AutoLayoutDirection, string, React.ReactNode][]).map(([dir, lbl, ic]) => (
+                            ['vertical', 'Vertical Stack', 'Stack', <IconLayoutRows size={16} stroke={2} />],
+                            ['horizontal', 'Horizontal Row', 'Row', <IconLayoutColumns size={16} stroke={2} />],
+                            ['wrap', 'Wrap Grid', 'Wrap', <IconLayoutGrid size={16} stroke={2} />],
+                          ] as [AutoLayoutDirection, string, string, React.ReactNode][]).map(([dir, lbl, shortLbl, ic]) => (
                             <AriaToggle
                               key={dir}
                               isSelected={al.direction === dir}
                               onChange={() => updateFrameAutoLayout(selectedEl.id, { direction: dir })}
                               title={lbl}
                               aria-label={lbl}
-                              className={`h-9 rounded-xl ${al.direction === dir ? activePill : hoverItem}`}
+                              className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${al.direction === dir ? activePill : hoverItem}`}
                             >
                               {ic}
+                              <span>{shortLbl}</span>
                             </AriaToggle>
                           ))}
                         </div>
@@ -850,7 +880,9 @@ export const ElementInspector = memo(function ElementInspector({
                               [0, 1, 2].map((col) => {
                                 const j: AutoLayoutJustify = al.direction === 'vertical' ? justifyOpts[row] : justifyOpts[col];
                                 const a: AutoLayoutAlign = al.direction === 'vertical' ? alignOpts[col] : alignOpts[row];
-                                const active = al.justify === j && al.align === a;
+                                const justifyMatch = al.justify === j || (al.justify === 'space-between' && (j === 'start' || j === 'end'));
+                                const alignMatch = al.align === a || al.align === 'stretch';
+                                const active = justifyMatch && alignMatch;
                                 return (
                                   <AriaButton
                                     key={`${row}-${col}`}
@@ -868,33 +900,36 @@ export const ElementInspector = memo(function ElementInspector({
                         </div>
                         <div className="flex flex-1 flex-col gap-1.5">
                           <span className="text-[10px] font-semibold uppercase tracking-wider opacity-60">Flow</span>
-                          <div className="grid grid-cols-3 gap-1.5">
+                          <div className="grid grid-cols-3 gap-1">
                             <AriaToggle
                               isSelected={al.justify === 'space-between'}
                               onChange={() => updateFrameAutoLayout(selectedEl.id, { justify: al.justify === 'space-between' ? 'start' : 'space-between' })}
                               title="Space Between"
                               aria-label="Space Between"
-                              className={`h-9 rounded-xl ${al.justify === 'space-between' ? activePill : hoverItem}`}
+                              className={`h-11 flex-col gap-0.5 rounded-xl text-[9px] font-semibold ${al.justify === 'space-between' ? activePill : hoverItem}`}
                             >
-                              <IconSpace size={18} stroke={2} />
+                              <IconSpace size={15} stroke={2} />
+                              <span>Space</span>
                             </AriaToggle>
                             <AriaToggle
                               isSelected={al.align === 'stretch'}
                               onChange={() => updateFrameAutoLayout(selectedEl.id, { align: al.align === 'stretch' ? 'start' : 'stretch' })}
                               title="Stretch Cross Axis"
                               aria-label="Stretch Cross Axis"
-                              className={`h-9 rounded-xl ${al.align === 'stretch' ? activePill : hoverItem}`}
+                              className={`h-11 flex-col gap-0.5 rounded-xl text-[9px] font-semibold ${al.align === 'stretch' ? activePill : hoverItem}`}
                             >
-                              <IconArrowsMaximize size={18} stroke={2} />
+                              <IconArrowsMaximize size={15} stroke={2} />
+                              <span>Stretch</span>
                             </AriaToggle>
                             <AriaToggle
                               isSelected={al.sizing === 'hug'}
                               onChange={() => updateFrameAutoLayout(selectedEl.id, { sizing: al.sizing === 'hug' ? 'fixed' : 'hug' })}
                               title={al.sizing === 'hug' ? 'Sizing: Hug Contents' : 'Sizing: Fixed'}
                               aria-label={al.sizing === 'hug' ? 'Hug Contents' : 'Fixed Size'}
-                              className={`h-9 rounded-xl ${al.sizing === 'hug' ? activePill : hoverItem}`}
+                              className={`h-11 flex-col gap-0.5 rounded-xl text-[9px] font-semibold ${al.sizing === 'hug' ? activePill : hoverItem}`}
                             >
-                              <IconArrowsMinimize size={18} stroke={2} />
+                              <IconArrowsMinimize size={15} stroke={2} />
+                              <span>{al.sizing === 'hug' ? 'Hug' : 'Fixed'}</span>
                             </AriaToggle>
                           </div>
                         </div>
@@ -916,9 +951,21 @@ export const ElementInspector = memo(function ElementInspector({
                               >
                                 <IconMinus size={14} stroke={2} />
                               </AriaButton>
-                              <span className="min-w-[34px] text-center font-mono">{sp.val}px</span>
+                              <input
+                                type="number"
+                                min={0}
+                                max={128}
+                                aria-label={`${sp.label} in pixels`}
+                                value={sp.val}
+                                onChange={(e) => {
+                                  const num = Math.max(0, Math.min(128, Number(e.target.value) || 0));
+                                  updateFrameAutoLayout(selectedEl.id, { [sp.key]: num }, false);
+                                }}
+                                onBlur={() => store.commitHistory()}
+                                className={`h-7 w-12 rounded-md border px-1 text-center font-mono text-[11px] font-semibold outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}
+                              />
                               <AriaButton
-                                onPress={() => updateFrameAutoLayout(selectedEl.id, { [sp.key]: Math.min(64, sp.val + 4) })}
+                                onPress={() => updateFrameAutoLayout(selectedEl.id, { [sp.key]: Math.min(128, sp.val + 4) })}
                                 title={`Increase ${sp.label.toLowerCase()}`}
                                 aria-label={`Increase ${sp.label.toLowerCase()}`}
                                 className={`h-7 w-7 rounded-lg ${hoverItem}`}
@@ -945,6 +992,28 @@ export const ElementInspector = memo(function ElementInspector({
                       ))}
                     </>
                   )}
+
+                  <div className={`flex items-center justify-between border-t pt-2 ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}>
+                    <span className="flex items-center gap-1.5 font-semibold opacity-75">
+                      <IconCrop size={14} stroke={2} />
+                      <span>Clip content</span>
+                    </span>
+                    <AriaToggle
+                      isSelected={selectedEl.clipContent ?? alOn}
+                      onChange={() => {
+                        const nextClip = !(selectedEl.clipContent ?? alOn);
+                        store.setElements(
+                          useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, clipContent: nextClip } : el)),
+                          true,
+                        );
+                      }}
+                      title="Clip overflowing children"
+                      aria-label="Clip overflowing children"
+                      className={`h-7 rounded-lg px-2 text-[10px] font-semibold ${(selectedEl.clipContent ?? alOn) ? activePill : hoverItem}`}
+                    >
+                      {(selectedEl.clipContent ?? alOn) ? 'On' : 'Off'}
+                    </AriaToggle>
+                  </div>
                 </div>
               </AriaPopover>
             );
@@ -1108,6 +1177,44 @@ export const ElementInspector = memo(function ElementInspector({
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <label className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                    <span className="shrink-0 font-mono text-[10px] font-bold opacity-55">X</span>
+                    <input
+                      aria-label="X position"
+                      type="number"
+                      value={Math.round(selectedEl!.x)}
+                      onChange={(e) => {
+                        const next = cloneElements(useBoardStore.getState().elements);
+                        const el = next.find((item) => item.id === selectedEl!.id);
+                        if (!el || el.locked) return;
+                        el.x = Number(e.target.value) || 0;
+                        syncBoundConnectors(next);
+                        store.setElements(next, false);
+                      }}
+                      onBlur={() => store.commitHistory()}
+                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                    />
+                  </label>
+                  <label className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                    <span className="shrink-0 font-mono text-[10px] font-bold opacity-55">Y</span>
+                    <input
+                      aria-label="Y position"
+                      type="number"
+                      value={Math.round(selectedEl!.y)}
+                      onChange={(e) => {
+                        const next = cloneElements(useBoardStore.getState().elements);
+                        const el = next.find((item) => item.id === selectedEl!.id);
+                        if (!el || el.locked) return;
+                        el.y = Number(e.target.value) || 0;
+                        syncBoundConnectors(next);
+                        store.setElements(next, false);
+                      }}
+                      onBlur={() => store.commitHistory()}
+                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                    />
+                  </label>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <label className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
                     <IconArrowsHorizontal size={14} stroke={2} className="shrink-0 opacity-55" />
                     <input
                       aria-label="Width"
@@ -1117,15 +1224,28 @@ export const ElementInspector = memo(function ElementInspector({
                         const next = cloneElements(useBoardStore.getState().elements);
                         const el = next.find((item) => item.id === selectedEl!.id);
                         if (!el || el.locked) return;
-                        el.w = Math.max(20, Number(e.target.value) || 20);
+                        const prevW = Math.max(1, el.w);
+                        const newW = Math.max(20, Number(e.target.value) || 20);
+                        el.w = newW;
+                        if (aspectLock) el.h = Math.max(20, Math.round((el.h * newW) / prevW));
                         applyAutoLayout(next);
+                        syncBoundConnectors(next);
                         store.setElements(next, false);
                       }}
                       onBlur={() => store.commitHistory()}
-                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                      className="w-full min-w-0 bg-transparent font-mono font-semibold outline-none"
                     />
                   </label>
-                  <label className={`flex items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
+                  <AriaToggle
+                    isSelected={aspectLock}
+                    onChange={() => setAspectLock((v) => !v)}
+                    title={aspectLock ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+                    aria-label={aspectLock ? 'Unlock aspect ratio' : 'Lock aspect ratio'}
+                    className={`h-7 w-7 shrink-0 rounded-lg ${aspectLock ? activePill : hoverItem}`}
+                  >
+                    {aspectLock ? <IconLink size={14} stroke={2} /> : <IconLinkOff size={14} stroke={2} />}
+                  </AriaToggle>
+                  <label className={`flex min-w-0 flex-1 items-center gap-1.5 rounded-lg border px-2 py-1 ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}>
                     <IconArrowsVertical size={14} stroke={2} className="shrink-0 opacity-55" />
                     <input
                       aria-label="Height"
@@ -1135,12 +1255,16 @@ export const ElementInspector = memo(function ElementInspector({
                         const next = cloneElements(useBoardStore.getState().elements);
                         const el = next.find((item) => item.id === selectedEl!.id);
                         if (!el || el.locked) return;
-                        el.h = Math.max(20, Number(e.target.value) || 20);
+                        const prevH = Math.max(1, el.h);
+                        const newH = Math.max(20, Number(e.target.value) || 20);
+                        el.h = newH;
+                        if (aspectLock) el.w = Math.max(20, Math.round((el.w * newH) / prevH));
                         applyAutoLayout(next);
+                        syncBoundConnectors(next);
                         store.setElements(next, false);
                       }}
                       onBlur={() => store.commitHistory()}
-                      className="w-full bg-transparent font-mono font-semibold outline-none"
+                      className="w-full min-w-0 bg-transparent font-mono font-semibold outline-none"
                     />
                   </label>
                 </div>
@@ -1179,8 +1303,9 @@ export const ElementInspector = memo(function ElementInspector({
                 </AriaToggle>
                 <AriaButton
                   onPress={() => {
-                    const copies = duplicateElements(selList);
-                    store.setElements([...useBoardStore.getState().elements, ...copies], true);
+                    const all = useBoardStore.getState().elements;
+                    const copies = duplicateElements(selList, 24, all);
+                    store.setElements([...all, ...copies], true);
                     store.setSelectedIds(copies.map((c) => c.id));
                   }}
                   title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate'}
@@ -1188,6 +1313,28 @@ export const ElementInspector = memo(function ElementInspector({
                   className={iconBtn}
                 >
                   <IconCopy size={20} stroke={2} />
+                </AriaButton>
+                <AriaButton
+                  onPress={() => {
+                    const next = stepElementOrder(useBoardStore.getState().elements, selSet, 'forward');
+                    store.setElements(next, true);
+                  }}
+                  title="Bring forward"
+                  aria-label="Bring forward"
+                  className={iconBtn}
+                >
+                  <IconChevronUp size={20} stroke={2} />
+                </AriaButton>
+                <AriaButton
+                  onPress={() => {
+                    const next = stepElementOrder(useBoardStore.getState().elements, selSet, 'backward');
+                    store.setElements(next, true);
+                  }}
+                  title="Send backward"
+                  aria-label="Send backward"
+                  className={iconBtn}
+                >
+                  <IconChevronDown size={20} stroke={2} />
                 </AriaButton>
                 <AriaButton
                   onPress={() => store.setElements([...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList], true)}

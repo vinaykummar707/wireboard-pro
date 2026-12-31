@@ -110,6 +110,7 @@ export interface CanvasElement {
   hidden?: boolean;
   groupId?: string;
   autoLayout?: FrameAutoLayout;
+  clipContent?: boolean;
   parentFrameId?: string;
   layoutPosition?: ChildLayoutPosition;
   alignSelf?: ChildAlignSelf;

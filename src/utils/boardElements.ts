@@ -39,8 +39,21 @@ export function deleteElements(elements: CanvasElement[], ids: Set<string>): Can
   return remaining;
 }
 
-export function duplicateElements(elements: CanvasElement[], offset = 24): CanvasElement[] {
-  const copies = elements.map((el) => ({
+export function duplicateElements(elements: CanvasElement[], offset = 24, allElements?: CanvasElement[]): CanvasElement[] {
+  let source = elements;
+  if (allElements && elements.some((el) => el.type === 'frame')) {
+    const includeIds = new Set(elements.map((el) => el.id));
+    for (const el of elements) {
+      if (el.type === 'frame') {
+        for (const descId of getDescendantIds(allElements, el.id)) {
+          includeIds.add(descId);
+        }
+      }
+    }
+    // Preserve relative z-order from allElements
+    source = allElements.filter((el) => includeIds.has(el.id));
+  }
+  const copies = source.map((el) => ({
     ...el,
     id: makeEl(el.type, {}).id,
     x: el.x + offset,
@@ -48,8 +61,9 @@ export function duplicateElements(elements: CanvasElement[], offset = 24): Canva
     x2: el.x2 === undefined ? undefined : el.x2 + offset,
     y2: el.y2 === undefined ? undefined : el.y2 + offset,
     points: el.points?.map(({ x, y }) => ({ x: x + offset, y: y + offset })),
+    autoLayout: el.autoLayout ? { ...el.autoLayout } : undefined,
   }));
-  const idMap = new Map(elements.map((el, index) => [el.id, copies[index].id]));
+  const idMap = new Map(source.map((el, index) => [el.id, copies[index].id]));
   const groupMap = new Map<string, string>();
   for (const copy of copies) {
     if (copy.groupId) {
@@ -70,6 +84,32 @@ export function duplicateElements(elements: CanvasElement[], offset = 24): Canva
   }
   syncBoundConnectors(copies);
   return copies;
+}
+
+export function stepElementOrder(
+  elements: CanvasElement[],
+  selectedIds: ReadonlySet<string>,
+  direction: 'forward' | 'backward',
+): CanvasElement[] {
+  if (selectedIds.size === 0 || elements.length < 2) return elements;
+  const next = [...elements];
+  let changed = false;
+  if (direction === 'forward') {
+    for (let i = next.length - 2; i >= 0; i--) {
+      if (selectedIds.has(next[i].id) && !selectedIds.has(next[i + 1].id)) {
+        [next[i], next[i + 1]] = [next[i + 1], next[i]];
+        changed = true;
+      }
+    }
+  } else {
+    for (let i = 1; i < next.length; i++) {
+      if (selectedIds.has(next[i].id) && !selectedIds.has(next[i - 1].id)) {
+        [next[i - 1], next[i]] = [next[i], next[i - 1]];
+        changed = true;
+      }
+    }
+  }
+  return changed ? next : elements;
 }
 
 export function nudgeElements(elements: CanvasElement[], ids: string[], dx: number, dy: number): CanvasElement[] {

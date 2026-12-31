@@ -1,5 +1,15 @@
-import { memo, useCallback, useLayoutEffect, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
-import { IconEye, IconEyeOff, IconLock, IconLockOpen, IconTrash, IconX } from '@tabler/icons-react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
+import {
+  IconChevronDown,
+  IconChevronRight,
+  IconCornerDownRight,
+  IconEye,
+  IconEyeOff,
+  IconLock,
+  IconLockOpen,
+  IconTrash,
+  IconX,
+} from '@tabler/icons-react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasElement } from '../types/canvas';
 import { useBoardStore } from '../store/useBoardStore';
@@ -10,8 +20,52 @@ import { AriaButton } from './EditorUI';
 const ROW_HEIGHT = 36;
 const OVERSCAN = 6;
 
-interface LayerRowProps {
+interface DisplayRow {
   element: CanvasElement;
+  depth: number;
+  hasChildren: boolean;
+  collapsed: boolean;
+}
+
+function buildLayerTree(elements: CanvasElement[], collapsedIds: ReadonlySet<string>): DisplayRow[] {
+  const frameIds = new Set(elements.filter((el) => el.type === 'frame').map((el) => el.id));
+  const childrenByParent = new Map<string, CanvasElement[]>();
+  const roots: CanvasElement[] = [];
+
+  for (let i = elements.length - 1; i >= 0; i--) {
+    const el = elements[i];
+    if (el.parentFrameId && frameIds.has(el.parentFrameId)) {
+      const list = childrenByParent.get(el.parentFrameId);
+      if (list) list.push(el);
+      else childrenByParent.set(el.parentFrameId, [el]);
+    } else {
+      roots.push(el);
+    }
+  }
+
+  const rows: DisplayRow[] = [];
+  const visited = new Set<string>();
+  const visit = (el: CanvasElement, depth: number) => {
+    if (visited.has(el.id)) return;
+    visited.add(el.id);
+    const children = childrenByParent.get(el.id) ?? [];
+    const collapsed = collapsedIds.has(el.id);
+    rows.push({ element: el, depth, hasChildren: children.length > 0, collapsed });
+    if (!collapsed && children.length > 0) {
+      for (const child of children) visit(child, depth + 1);
+    }
+  };
+
+  for (const root of roots) visit(root, 0);
+  // Ensure any cyclic/orphaned items are still rendered
+  for (let i = elements.length - 1; i >= 0; i--) {
+    if (!visited.has(elements[i].id)) visit(elements[i], 0);
+  }
+  return rows;
+}
+
+interface LayerRowProps {
+  row: DisplayRow;
   index: number;
   count: number;
   selected: boolean;
@@ -21,6 +75,7 @@ interface LayerRowProps {
   label: string;
   register: (id: string, button: HTMLButtonElement | null) => void;
   onFocus: (id: string) => void;
+  onToggleCollapse: (id: string) => void;
   onKeyDown: (event: KeyboardEvent<HTMLButtonElement>, element: CanvasElement, index: number) => void;
   onDelete: (id: string, index: number) => void;
 }
@@ -33,8 +88,9 @@ function selectLayer(id: string, toggle: boolean) {
 }
 
 const LayerRow = memo(function LayerRow({
-  element, index, count, selected, current, activePill, hoverItem, label, register, onFocus, onKeyDown, onDelete,
+  row, index, count, selected, current, activePill, hoverItem, label, register, onFocus, onToggleCollapse, onKeyDown, onDelete,
 }: LayerRowProps) {
+  const { element, depth, hasChildren, collapsed } = row;
   const { id, hidden, locked, parentFrameId, autoLayout } = element;
   const state = [hidden && 'hidden', locked && 'locked', autoLayout?.enabled && 'Auto Layout', parentFrameId && 'in frame'].filter(Boolean).join(', ');
   const update = (patch: Pick<CanvasElement, 'hidden' | 'locked'>) => {
@@ -42,13 +98,28 @@ const LayerRow = memo(function LayerRow({
     setElements(elements.map((item) => item.id === id ? { ...item, ...patch } : item), true);
   };
   const rowRef = useCallback((button: HTMLButtonElement | null) => register(id, button), [id, register]);
+  const indentPx = Math.min(depth, 4) * 14;
   return (
     <li
       aria-posinset={index + 1}
       aria-setsize={count}
-      style={{ top: index * ROW_HEIGHT + 6, height: ROW_HEIGHT }}
-      className={`absolute inset-x-1.5 flex items-center rounded-lg pr-1 text-[11px] ${selected ? activePill : hoverItem} ${parentFrameId ? 'pl-3' : ''}`}
+      style={{ top: index * ROW_HEIGHT + 6, height: ROW_HEIGHT, paddingLeft: indentPx ? `${indentPx + 4}px` : undefined }}
+      className={`absolute inset-x-1.5 flex items-center rounded-lg pr-1 text-[11px] ${selected ? activePill : hoverItem}`}
     >
+      {hasChildren && (
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={collapsed ? `Expand ${label}` : `Collapse ${label}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onToggleCollapse(id);
+          }}
+          className="ml-1 flex h-6 w-5 shrink-0 items-center justify-center rounded opacity-70 hover:opacity-100"
+        >
+          {collapsed ? <IconChevronRight size={13} stroke={2} /> : <IconChevronDown size={13} stroke={2} />}
+        </button>
+      )}
       <button
         ref={rowRef}
         type="button"
@@ -58,10 +129,10 @@ const LayerRow = memo(function LayerRow({
         onFocus={() => onFocus(id)}
         onClick={(event) => selectLayer(id, event.shiftKey)}
         onKeyDown={(event) => onKeyDown(event, element, index)}
-        className="min-h-8 min-w-0 flex-1 truncate rounded px-2 text-left font-medium focus-visible:outline-2 focus-visible:outline-[#6965db]"
+        className="flex min-h-8 min-w-0 flex-1 items-center gap-1 truncate rounded px-2 text-left font-medium focus-visible:outline-2 focus-visible:outline-[#6965db]"
       >
-        {parentFrameId && <span aria-hidden="true">↳ </span>}
-        {element.text?.split('\n').find((line) => line.trim()) || label}
+        {depth > 0 && <IconCornerDownRight size={13} stroke={2} className="shrink-0 opacity-60" aria-hidden="true" />}
+        <span className="truncate">{element.text?.split('\n').find((line) => line.trim()) || label}</span>
       </button>
       <button
         type="button"
@@ -121,11 +192,24 @@ export const LayersPanel = memo(function LayersPanel({
   const scrollRef = useRef<HTMLUListElement | null>(null);
   const buttons = useRef(new Map<string, HTMLButtonElement>());
   const [focusedId, setFocusedId] = useState(initialFocus.id);
+  const [collapsedIds, setCollapsedIds] = useState<Set<string>>(() => new Set());
   const [scrollTop, setScrollTop] = useState(0);
   const [height, setHeight] = useState(360);
   const [focusRequest, setFocusRequest] = useState<{ id: string | null } | null>(null);
-  const count = elements.length;
-  const selected = new Set(selectedIds);
+
+  const rows = useMemo(() => buildLayerTree(elements, collapsedIds), [elements, collapsedIds]);
+  const totalElements = elements.length;
+  const count = rows.length;
+  const selected = useMemo(() => new Set(selectedIds), [selectedIds]);
+
+  const onToggleCollapse = useCallback((id: string) => {
+    setCollapsedIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
 
   const register = useCallback((id: string, button: HTMLButtonElement | null) => {
     if (button) buttons.current.set(id, button);
@@ -155,7 +239,7 @@ export const LayersPanel = memo(function LayersPanel({
     const observer = new ResizeObserver(measure);
     observer.observe(scroll);
     return () => observer.disconnect();
-  }, [hasRows]);
+  }, [hasRows, count]);
 
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLButtonElement>, element: CanvasElement, index: number) => {
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -167,10 +251,10 @@ export const LayersPanel = memo(function LayersPanel({
     const current = useBoardStore.getState();
     if (['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) {
       event.preventDefault();
-      const last = current.elements.length - 1;
+      const last = rows.length - 1;
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? last
         : Math.min(last, Math.max(0, index + (event.key === 'ArrowDown' ? 1 : -1)));
-      requestFocus(current.elements[last - next]?.id ?? null);
+      requestFocus(rows[next]?.element.id ?? null);
     } else if ((event.key === 'ArrowLeft' || event.key === 'ArrowRight') && current.selectedIds.includes(element.id)) {
       event.preventDefault();
       stageRef.current?.nudge(event.key, event.shiftKey);
@@ -178,17 +262,17 @@ export const LayersPanel = memo(function LayersPanel({
       event.preventDefault();
       stageRef.current?.editText(element, event.currentTarget);
     }
-  }, [requestFocus, stageRef]);
+  }, [requestFocus, rows, stageRef]);
 
   const onDelete = useCallback((id: string, index: number) => {
-    const { elements } = useBoardStore.getState();
-    const next = elements.at(-index - 2) ?? (index > 0 ? elements.at(-1) : undefined);
+    const next = rows[index + 1]?.element ?? rows[index - 1]?.element;
     if (removeElements(new Set([id]))) requestFocus(next?.id ?? null);
-  }, [removeElements, requestFocus]);
+  }, [removeElements, requestFocus, rows]);
 
-  const focusedIndex = focusedId === null ? -1 : elements.findIndex((element) => element.id === focusedId);
-  const tabIndex = focusedIndex < 0 ? 0 : count - focusedIndex - 1;
-  const safeTop = Math.min(scrollTop, Math.max(0, count * ROW_HEIGHT + 12 - height));
+  const focusedIndex = focusedId === null ? -1 : rows.findIndex((row) => row.element.id === focusedId);
+  const tabIndex = focusedIndex < 0 ? 0 : focusedIndex;
+  const contentHeight = count * ROW_HEIGHT + 12;
+  const safeTop = Math.min(scrollTop, Math.max(0, contentHeight - height));
   const start = Math.max(0, Math.floor(safeTop / ROW_HEIGHT) - OVERSCAN);
   const end = Math.min(count, Math.ceil((safeTop + height) / ROW_HEIGHT) + OVERSCAN);
   const visibleIndices = Array.from({ length: end - start }, (_, offset) => start + offset);
@@ -199,7 +283,7 @@ export const LayersPanel = memo(function LayersPanel({
   return (
     <aside
       aria-labelledby="layers-title"
-      className={`fixed top-32 bottom-36 left-16 right-3 z-30 flex max-w-72 flex-col overflow-hidden rounded-2xl border sm:right-auto sm:w-64 lg:bottom-20 ${island}`}
+      className={`fixed top-24 left-16 right-3 z-30 flex max-h-[calc(100vh-12rem)] max-w-72 select-none flex-col overflow-hidden rounded-2xl border sm:right-auto sm:w-64 ${island}`}
       onKeyDown={(event) => {
         if (event.key === 'Escape') {
           event.stopPropagation();
@@ -207,8 +291,8 @@ export const LayersPanel = memo(function LayersPanel({
         }
       }}
     >
-      <div className={`flex items-center justify-between border-b px-3 py-2 ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}>
-        <h2 id="layers-title" ref={headingRef} tabIndex={-1} className="text-xs font-bold">Layers ({count})</h2>
+      <div className={`flex shrink-0 items-center justify-between border-b px-3 py-2 ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}>
+        <h2 id="layers-title" ref={headingRef} tabIndex={-1} className="text-xs font-bold">Layers ({totalElements})</h2>
         <AriaButton onPress={close} title="Close layers" className={`h-8 w-8 rounded-lg ${hoverItem}`}>
           <IconX size={16} stroke={2} />
         </AriaButton>
@@ -221,17 +305,18 @@ export const LayersPanel = memo(function LayersPanel({
         <ul
           ref={scrollRef}
           aria-describedby="layers-keyboard"
-          className="relative flex-1 overflow-y-auto"
+          style={{ height: Math.min(contentHeight, 480) }}
+          className="relative min-h-0 flex-1 overflow-y-auto"
           onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
         >
-          <li role="presentation" aria-hidden="true" style={{ height: count * ROW_HEIGHT + 12 }} />
+          <li role="presentation" aria-hidden="true" style={{ height: contentHeight }} />
           {visibleIndices.map((index) => {
-            const element = elements[count - index - 1];
+            const row = rows[index];
             return (
-              <LayerRow key={element.id} element={element} index={index} count={count}
-                selected={selected.has(element.id)} current={index === tabIndex} activePill={activePill} hoverItem={hoverItem}
-                label={elementLabel(element)} register={register} onFocus={setFocusedId}
-                onKeyDown={onKeyDown} onDelete={onDelete} />
+              <LayerRow key={row.element.id} row={row} index={index} count={count}
+                selected={selected.has(row.element.id)} current={index === tabIndex} activePill={activePill} hoverItem={hoverItem}
+                label={elementLabel(row.element)} register={register} onFocus={setFocusedId}
+                onToggleCollapse={onToggleCollapse} onKeyDown={onKeyDown} onDelete={onDelete} />
             );
           })}
         </ul>

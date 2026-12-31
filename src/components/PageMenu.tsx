@@ -13,10 +13,11 @@ interface PageMenuProps {
   notify: (message: string) => void;
   requestDelete: (page: BoardPage) => void;
   buttonRef: Ref<HTMLButtonElement>;
+  onOpen?: () => void;
 }
 
 export const PageMenu = memo(function PageMenu({
-  isDark, hoverItem, activePill, notify, requestDelete, buttonRef,
+  isDark, hoverItem, activePill, notify, requestDelete, buttonRef, onOpen,
 }: PageMenuProps) {
   const [open, setOpen] = useState(false);
   const [rename, setRename] = useState<{ id: string; draft: string } | null>(null);
@@ -34,7 +35,7 @@ export const PageMenu = memo(function PageMenu({
   return (
     <AriaPopover
       isOpen={open}
-      onOpenChange={(next) => { setOpen(next); if (!next) setRename(null); }}
+      onOpenChange={(next) => { setOpen(next); if (next) onOpen?.(); else setRename(null); }}
       buttonRef={buttonRef}
       isDark={isDark}
       placement="right"

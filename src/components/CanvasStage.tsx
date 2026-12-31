@@ -3,11 +3,11 @@ import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
 import { getBounds, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
-import { drawElement, type DrawingContext } from '../utils/renderer';
+import { drawElement, roundRectPath, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
-import { cloneElement, cloneLayoutDraft, detachFromFrame, nudgeElements } from '../utils/boardElements';
+import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
 import { HAND_FONTS, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
 
@@ -170,6 +170,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   const markInkDirty = useCallback(() => requestPaintRef.current?.('ink'), []);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pointerTypeRef = useRef<string | null>(null);
@@ -539,6 +540,15 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
       }
 
+      // Index frames that clip overflowing children
+      const clippingFrames = new Map<string, { bounds: Bounds; radius: number }>();
+      for (let i = 0; i < els.length; i++) {
+        const el = els[i];
+        if (el.type === 'frame' && !el.hidden && (el.clipContent ?? Boolean(el.autoLayout?.enabled))) {
+          clippingFrames.set(el.id, { bounds: getBounds(el), radius: el.radius !== undefined ? el.radius : 12 });
+        }
+      }
+
       // Draw only elements inside the visible viewport (viewport culling)
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
@@ -552,7 +562,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
         if (b.x + b.w < viewMinX || b.x > viewMaxX || b.y + b.h < viewMinY || b.y > viewMaxY) continue;
         if (el.type.startsWith('wf-mf-')) loadMidFi();
+        const clipFrame = el.parentFrameId ? clippingFrames.get(el.parentFrameId) : undefined;
+        if (clipFrame) {
+          ctx.save();
+          roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
+          ctx.clip();
+        }
         drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
+        if (clipFrame) ctx.restore();
       }
       ctx.restore();
 
@@ -829,6 +846,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (contextMenu) setContextMenu(null);
     if (e.button !== 0 && e.button !== 1) return;
     const activeType = pointerTypeRef.current;
     const penTakesOver = activeType === 'touch' && e.pointerType === 'pen';
@@ -965,7 +983,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const el = makeEl(store.tool, {
         x: w.x, y: w.y, w: 1, h: 1, points: [{ x: w.x, y: w.y }],
         ...store.style,
-        ...(store.tool === 'pen-arrow' ? { arrowHead: 'arrow' } : {}),
+        arrowHead: store.tool === 'pen-arrow'
+          ? (store.style.arrowHead === 'none' ? 'arrow' : store.style.arrowHead)
+          : 'none',
         stroke: store.tool === 'highlighter' && store.style.stroke === '#0f172a' ? '#facc15' : store.style.stroke,
       });
       inkRef.current = el;
@@ -1379,6 +1399,23 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             startEdit(selectedEl);
           }
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const store = useBoardStore.getState();
+          const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+          const hit = topmostElementAt(store.elements, w, camRef.current.zoom);
+          if (hit && !store.selectedIds.includes(hit.id)) {
+            if (hit.groupId) {
+              store.setSelectedIds(store.elements.filter((el) => el.groupId === hit.groupId).map((el) => el.id));
+            } else {
+              store.setSelectedIds([hit.id]);
+            }
+          }
+          setContextMenu({
+            x: Math.min(e.clientX, window.innerWidth - 200),
+            y: Math.min(e.clientY, window.innerHeight - 280),
+          });
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => onPointerUp(event)}
@@ -1418,29 +1455,148 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       <p aria-live="polite" aria-atomic="true" className="sr-only">
         {selectedCount === 1 && selectedEl ? `Selected ${elementLabel(selectedEl)}` : `${selectedCount} elements selected`}
       </p>
-      {editingId && editorAnchor && (
-        <textarea
-          aria-label="Element text"
-          autoFocus
-          value={editText}
-          onChange={(e) => setEditText(e.target.value)}
-          onBlur={() => finishEdit(true)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
-              e.preventDefault();
-              e.stopPropagation();
-              finishEdit(e.key !== 'Escape', true);
-            }
-          }}
-          style={{
-            fontFamily: editingElement?.fontFamily || activeFontFamily,
-            width: editorWidth,
-            left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - editorWidth - 8)),
-            top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - 132)),
-          }}
-          className={`fixed z-50 rounded-xl border-2 border-[#6965db] p-3 text-lg shadow-2xl outline-none ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`}
-          rows={4}
-        />
+      {editingId && editorAnchor && (() => {
+        const isSticky = editingElement?.type === 'sticky';
+        const zoom = camRef.current.zoom;
+        const wPx = isSticky
+          ? Math.max(140, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 170) * zoom)))
+          : editorWidth;
+        const hPx = isSticky
+          ? Math.max(120, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 150) * zoom)))
+          : undefined;
+        const stickyBg = isSticky
+          ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a')
+          : undefined;
+        const stickyText = isSticky
+          ? (isDark && stickyBg === '#1e293b' ? '#f8fafc' : '#1e293b')
+          : undefined;
+        return (
+          <textarea
+            aria-label="Element text"
+            autoFocus
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+            onBlur={() => finishEdit(true)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(e.key !== 'Escape', true);
+              }
+            }}
+            style={{
+              fontFamily: editingElement?.fontFamily || activeFontFamily,
+              fontSize: isSticky ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px` : undefined,
+              width: wPx,
+              height: hPx,
+              backgroundColor: stickyBg,
+              color: stickyText,
+              left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - wPx - 8)),
+              top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - (hPx ?? 132) - 8)),
+            }}
+            className={`fixed z-50 resize-none rounded-xl border-2 border-[#6965db] p-3 shadow-2xl outline-none ${
+              isSticky ? 'leading-snug font-medium' : `text-lg ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
+            }`}
+            rows={isSticky ? undefined : 4}
+          />
+        );
+      })()}
+
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label="Canvas actions"
+          style={{ left: Math.max(8, contextMenu.x), top: Math.max(8, contextMenu.y) }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key === 'Escape') setContextMenu(null); }}
+          className={`fixed z-50 flex w-48 select-none flex-col gap-0.5 rounded-xl border p-1.5 text-xs shadow-2xl ${
+            isDark ? 'border-[#34343f] bg-[#232329] text-[#e3e3ea]' : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
+          }`}
+        >
+          {selectedCount > 0 ? (() => {
+            const st = useBoardStore.getState();
+            const selSet = new Set(st.selectedIds);
+            const selList = st.elements.filter((el) => selSet.has(el.id));
+            const allLocked = selList.length > 0 && selList.every((el) => el.locked);
+            const itemCls = `flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${
+              isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'
+            }`;
+            return (
+              <>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const copies = duplicateElements(selList, 24, st.elements);
+                  st.setElements([...st.elements, ...copies], true);
+                  st.setSelectedIds(copies.map((c) => c.id));
+                  setContextMenu(null);
+                }}>
+                  <span>Duplicate</span>
+                </button>
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements(stepElementOrder(st.elements, selSet, 'forward'), true);
+                  setContextMenu(null);
+                }}>
+                  <span>Bring Forward</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements(stepElementOrder(st.elements, selSet, 'backward'), true);
+                  setContextMenu(null);
+                }}>
+                  <span>Send Backward</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements([...st.elements.filter((el) => !selSet.has(el.id)), ...selList], true);
+                  setContextMenu(null);
+                }}>
+                  <span>Bring to Front</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements([...selList, ...st.elements.filter((el) => !selSet.has(el.id))], true);
+                  setContextMenu(null);
+                }}>
+                  <span>Send to Back</span>
+                </button>
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements(st.elements.map((el) => (selSet.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
+                  setContextMenu(null);
+                }}>
+                  <span>{allLocked ? 'Unlock' : 'Lock'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={allLocked}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-40"
+                  onClick={() => {
+                    removeElements(selSet);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Delete</span>
+                </button>
+              </>
+            );
+          })() : (
+            <>
+              <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                const st = useBoardStore.getState();
+                st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));
+                setContextMenu(null);
+              }}>
+                <span>Select All</span>
+                <span className="opacity-50">Ctrl+A</span>
+              </button>
+              <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                fitContent();
+                setContextMenu(null);
+              }}>
+                <span>Fit to Content</span>
+                <span className="opacity-50">0</span>
+              </button>
+            </>
+          )}
+        </div>
       )}
 
     </>

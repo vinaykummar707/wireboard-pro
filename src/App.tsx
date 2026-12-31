@@ -51,10 +51,42 @@ import {
 
 const BoardMinimap = lazy(() => import('./components/BoardMinimap'));
 
+const PRIMITIVE_LABELS: Record<string, string> = {
+  rect: 'Rectangle',
+  ellipse: 'Ellipse',
+  diamond: 'Diamond',
+  triangle: 'Triangle',
+  callout: 'Callout',
+  line: 'Line',
+  arrow: 'Arrow',
+  pen: 'Pen',
+  'pen-arrow': 'Pen Arrow',
+  highlighter: 'Highlighter',
+  text: 'Text',
+  sticky: 'Sticky Note',
+  frame: 'Frame',
+  image: 'Image',
+};
+
 function layerName(el: CanvasElement) {
-  const name = WIREFRAME_NAMES[el.type] ?? el.type.replace(/-/g, ' ');
+  const name = WIREFRAME_NAMES[el.type] ?? PRIMITIVE_LABELS[el.type] ?? el.type.replace(/-/g, ' ');
   const title = el.text?.split('\n').find((line) => line.trim())?.trim();
   return title ? `${title} (${name})` : name;
+}
+
+function findOpenPlacement(elements: CanvasElement[], baseX: number, baseY: number) {
+  let x = Math.round(baseX);
+  let y = Math.round(baseY);
+  const step = 32;
+  for (let attempt = 0; attempt < 16; attempt++) {
+    const collides = elements.some(
+      (el) => !el.hidden && Math.abs(el.x - x) < 18 && Math.abs(el.y - y) < 18,
+    );
+    if (!collides) break;
+    x += step;
+    y += step;
+  }
+  return { x, y };
 }
 
 export default function App() {
@@ -85,7 +117,7 @@ export default function App() {
   const minimapRef = useRef<BoardMinimapHandle | null>(null);
   const updateMinimapViewport = useCallback((camera: Camera) => minimapRef.current?.updateViewport(camera), []);
   const centerOnMinimap = useCallback((point: Point) => stageRef.current?.centerOn(point), []);
-  const zoomLabelRef = useRef<HTMLButtonElement | null>(null);
+  const zoomLabelRef = useRef<HTMLSpanElement | null>(null);
   const editorHeaderRef = useRef<HTMLElement | null>(null);
   const editorDockRef = useRef<HTMLDivElement | null>(null);
   const getFitInsets = useCallback(() => {
@@ -276,6 +308,11 @@ export default function App() {
         setCmdQuery('');
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') {
+        e.preventDefault();
+        st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         stageRef.current?.cancelPointer();
@@ -329,9 +366,10 @@ export default function App() {
       const current = useBoardStore.getState();
       if (!def || current.activePageId !== pageId) return;
       const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+      const pos = findOpenPlacement(current.elements, center.x - def.w / 2, center.y - def.h / 2);
       const element = makeEl(def.id, {
-        x: Math.round(center.x - def.w / 2),
-        y: Math.round(center.y - def.h / 2),
+        x: pos.x,
+        y: pos.y,
         w: def.w, h: def.h, fill: def.defaultFill || '#ffffff', text: def.text,
       });
       current.setElements([...current.elements, element], true);
@@ -497,7 +535,7 @@ export default function App() {
           className={`pointer-events-auto flex max-h-[calc(100vh-160px)] flex-col items-center gap-1 overflow-y-auto no-scrollbar rounded-2xl border p-2 ${island}`}
         >
           <PageMenu isDark={isDark} hoverItem={hoverItem} activePill={activePill} notify={notify}
-            requestDelete={requestDelete} buttonRef={pageMenuRef} />
+            requestDelete={requestDelete} buttonRef={pageMenuRef} onOpen={() => setLayersOpen(false)} />
 
           <AriaToggle
             isSelected={layersOpen}
@@ -882,7 +920,7 @@ export default function App() {
         </div>
       )}
       {toast && (
-        <div className="fixed bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#1b1b1f] px-4 py-2 text-xs font-semibold text-white shadow-lg">{toast}</div>
+        <div role="status" aria-live="polite" className="pointer-events-none fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#1b1b1f] px-4 py-2 text-xs font-semibold text-white shadow-lg">{toast}</div>
       )}
     </div>
   );
