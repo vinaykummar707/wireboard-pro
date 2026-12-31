@@ -12,13 +12,39 @@ import {
 import { memo, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { STARTER_FLOWS, type StarterFlow } from '../data/templates';
 import { WIREFRAME_NAMES } from '../data/wireframeNames';
+import { ICON_CATEGORIES, WIREFRAME_ICONS, type IconCategory } from '../data/icons';
 import type { WireframeDef } from '../types/canvas';
 import { AriaButton, AriaPopover, AriaSearch, AriaToggle } from './EditorUI';
 
-type FilterId = 'all' | 'templates' | 'frames' | 'nav' | 'forms' | 'cards' | 'overlays' | 'mid';
+type FilterId = 'all' | 'icons' | 'shapes' | 'templates' | 'frames' | 'nav' | 'forms' | 'cards' | 'overlays' | 'mid';
+
+const EXTRA_SHAPES: { id: string; name: string; desc: string; svg: string }[] = [
+  {
+    id: 'star', name: 'Star', desc: 'Rating or highlight',
+    svg: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2"><polygon points="32,5 38,19 53,20 41,30 45,44 32,36 19,44 23,30 11,20 26,19"/></svg>',
+  },
+  {
+    id: 'hexagon', name: 'Hexagon', desc: 'Process or status node',
+    svg: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2"><polygon points="18,8 46,8 56,24 46,40 18,40 8,24"/></svg>',
+  },
+  {
+    id: 'parallelogram', name: 'Flow I/O', desc: 'Parallelogram input/output',
+    svg: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2"><polygon points="18,10 56,10 46,38 8,38"/></svg>',
+  },
+  {
+    id: 'divider', name: 'Divider Line', desc: 'Clean 1px separator',
+    svg: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="2"><line x1="6" y1="24" x2="58" y2="24" stroke-linecap="round"/></svg>',
+  },
+  {
+    id: 'placeholder', name: 'X-Placeholder', desc: 'Wireframe media/ad slot',
+    svg: '<svg viewBox="0 0 64 48" fill="none" stroke="currentColor" stroke-width="1.8"><rect x="8" y="8" width="48" height="32" rx="4"/><line x1="9" y1="9" x2="55" y2="39" opacity="0.45"/><line x1="55" y1="9" x2="9" y2="39" opacity="0.45"/></svg>',
+  },
+];
 
 const FILTERS: { id: FilterId; label: string; cats?: string[] }[] = [
   { id: 'all', label: 'All' },
+  { id: 'icons', label: 'Icons' },
+  { id: 'shapes', label: 'Shapes' },
   { id: 'templates', label: 'Starter Flows' },
   { id: 'frames', label: 'Frames', cats: ['frames'] },
   { id: 'nav', label: 'Nav', cats: ['nav', 'mf-nav'] },
@@ -47,13 +73,16 @@ interface WireframeLibraryProps {
   activePill: string;
   hoverItem: string;
   insertWireframe: (id: string) => void;
+  insertIcon: (iconId: string) => void;
+  insertShape: (shapeType: string) => void;
   requestTemplate: (flow: StarterFlow, returnFocus: HTMLElement | null) => void;
 }
 
 export const WireframeLibrary = memo(function WireframeLibrary({
-  open, onOpenChange, buttonRef, isDark, activePill, hoverItem, insertWireframe, requestTemplate,
+  open, onOpenChange, buttonRef, isDark, activePill, hoverItem, insertWireframe, insertIcon, insertShape, requestTemplate,
 }: WireframeLibraryProps) {
   const [filter, setFilter] = useState<FilterId>('all');
+  const [iconCat, setIconCat] = useState<IconCategory>('all');
   const [query, setQuery] = useState('');
   const [pinned, setPinned] = useState(false);
   const [wireframes, setWireframes] = useState<WireframeDef[] | null>(null);
@@ -103,8 +132,20 @@ export const WireframeLibrary = memo(function WireframeLibrary({
 
   const qNorm = query.trim().toLowerCase();
   const activeFilter = FILTERS.find((item) => item.id === filter) || FILTERS[0];
+  const filteredIcons = useMemo(() => {
+    return WIREFRAME_ICONS.filter((ic) => {
+      const catOk = qNorm || iconCat === 'all' || ic.category === iconCat;
+      const qOk = !qNorm
+        || ic.name.toLowerCase().includes(qNorm)
+        || ic.id.toLowerCase().includes(qNorm)
+        || ic.category.toLowerCase().includes(qNorm)
+        || ic.tags.some((t) => t.toLowerCase().includes(qNorm));
+      return catOk && qOk;
+    });
+  }, [iconCat, qNorm]);
+
   const filtered = useMemo(() => {
-    if (!wireframes || (filter === 'templates' && !qNorm)) return [];
+    if (!wireframes || ((filter === 'templates' || filter === 'icons' || filter === 'shapes') && !qNorm)) return [];
     return wireframes.filter((wf) => {
       const isMid = wf.fidelity === 'mid';
       if (filter === 'mid' && !isMid) return false;
@@ -240,7 +281,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                 value={query}
                 onChange={setQuery}
                 isDark={isDark}
-                placeholder="Search components…"
+                placeholder="Search components, icons, shapes…"
                 icon={<IconSearch size={14} stroke={2} className="shrink-0 opacity-50" aria-hidden="true" />}
                 clearIcon={<IconX size={13} stroke={2} aria-hidden="true" />}
               />
@@ -280,7 +321,82 @@ export const WireframeLibrary = memo(function WireframeLibrary({
 
           {/* Scrollable Visual Gallery */}
           <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5">
-            {filter === 'templates' && !qNorm ? (
+            {filter === 'icons' ? (
+              <div className="flex flex-col gap-3">
+                {!qNorm && (
+                  <div className="flex flex-wrap items-center gap-1">
+                    {ICON_CATEGORIES.map((cat) => (
+                      <AriaButton
+                        key={cat.id}
+                        onPress={() => setIconCat(cat.id)}
+                        className={`h-6 rounded-full px-2 text-[10px] font-semibold ${
+                          iconCat === cat.id
+                            ? activePill
+                            : `border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] ${hoverItem}`
+                        }`}
+                      >
+                        {cat.label}
+                      </AriaButton>
+                    ))}
+                  </div>
+                )}
+                {filteredIcons.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-[var(--wb-ink-muted)]">No matching icons</div>
+                ) : (
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {filteredIcons.map((ic) => (
+                      <button
+                        key={ic.id}
+                        type="button"
+                        draggable
+                        onDragStart={(e) => {
+                          e.dataTransfer.setData('application/x-wireboard-icon', ic.id);
+                          e.dataTransfer.effectAllowed = 'copy';
+                        }}
+                        onClick={() => {
+                          insertIcon(ic.id);
+                          if (!pinned) close();
+                        }}
+                        title={`${ic.name} (click or drag)`}
+                        aria-label={`Insert ${ic.name} icon`}
+                        className={`flex flex-col items-center justify-center gap-1 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] p-2 transition hover:border-[#6965db]/60 ${hoverItem}`}
+                      >
+                        <svg viewBox="0 0 24 24" className="h-5 w-5" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {ic.paths.map((d, idx) => <path key={idx} d={d} />)}
+                          {ic.circles?.map(([cx, cy, r], idx) => (
+                            <circle key={`c${idx}`} cx={cx} cy={cy} r={r} fill={r <= 1.45 ? 'currentColor' : 'none'} />
+                          ))}
+                        </svg>
+                        <span className="w-full truncate text-center text-[9px] font-medium opacity-75">{ic.name}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : filter === 'shapes' && !qNorm ? (
+              <div className="grid grid-cols-2 gap-2.5">
+                {EXTRA_SHAPES.map((sh) => (
+                  <button
+                    key={sh.id}
+                    type="button"
+                    draggable
+                    onDragStart={(e) => {
+                      e.dataTransfer.setData('application/x-wireboard-shape', sh.id);
+                      e.dataTransfer.effectAllowed = 'copy';
+                    }}
+                    onClick={() => {
+                      insertShape(sh.id);
+                      if (!pinned) close();
+                    }}
+                    className={`flex flex-col items-center gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] p-3 text-center transition hover:border-[#6965db]/60 ${hoverItem}`}
+                  >
+                    <div className="h-11 w-16 opacity-85" dangerouslySetInnerHTML={{ __html: sh.svg }} />
+                    <div className="text-[11px] font-semibold">{sh.name}</div>
+                    <div className="text-[10px] text-[var(--wb-ink-muted)]">{sh.desc}</div>
+                  </button>
+                ))}
+              </div>
+            ) : filter === 'templates' && !qNorm ? (
               <div className="grid grid-cols-1 gap-2">
                 {STARTER_FLOWS.map((flow) => (
                   <AriaButton

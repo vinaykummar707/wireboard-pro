@@ -71,12 +71,14 @@ interface DrawingDockProps {
   libraryRef: Ref<HTMLButtonElement>;
   onLibraryOpenChange: (open: boolean) => void;
   insertWireframe: (id: string) => void;
+  insertIcon: (iconId: string) => void;
+  insertShape: (shapeType: string) => void;
   requestTemplate: (flow: StarterFlow, returnFocus: HTMLElement | null) => void;
   uploadImage: () => void;
 }
 
 export const DrawingDock = memo(function DrawingDock({
-  isDark, island, activePill, hoverItem, divider, libraryOpen, libraryRef, onLibraryOpenChange, insertWireframe, requestTemplate, uploadImage,
+  isDark, island, activePill, hoverItem, divider, libraryOpen, libraryRef, onLibraryOpenChange, insertWireframe, insertIcon, insertShape, requestTemplate, uploadImage,
 }: DrawingDockProps) {
   const tool = useBoardStore((state) => state.tool);
   const setTool = useBoardStore((state) => state.setTool);
@@ -120,6 +122,8 @@ export const DrawingDock = memo(function DrawingDock({
         activePill={activePill}
         hoverItem={hoverItem}
         insertWireframe={insertWireframe}
+        insertIcon={insertIcon}
+        insertShape={insertShape}
         requestTemplate={requestTemplate}
       />
     </AriaToolbar>

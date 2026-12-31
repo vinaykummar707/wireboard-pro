@@ -227,17 +227,30 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
     return distToSegment(wx, wy, el.x, el.y, x2, y2) <= pad + 4;
   }
   const b = getBounds(el);
-  if (el.type === 'path') return hitVector(el, b, wx, wy, pad);
+  let tx = wx;
+  let ty = wy;
+  if (el.rotation && el.rotation % 360 !== 0) {
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const rad = (-el.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = wx - cx;
+    const dy = wy - cy;
+    tx = cx + dx * cos - dy * sin;
+    ty = cy + dx * sin + dy * cos;
+  }
+  if (el.type === 'path') return hitVector(el, b, tx, ty, pad);
   if (el.type === 'frame') {
     const edgePad = Math.max(12 / zoom, 10);
-    const inHeader = wx >= b.x - pad && wx <= b.x + Math.min(b.w, 160) && wy >= b.y - 26 / zoom && wy <= b.y + edgePad;
-    const onLeft = Math.abs(wx - b.x) <= edgePad && wy >= b.y - pad && wy <= b.y + b.h + pad;
-    const onRight = Math.abs(wx - (b.x + b.w)) <= edgePad && wy >= b.y - pad && wy <= b.y + b.h + pad;
-    const onTop = Math.abs(wy - b.y) <= edgePad && wx >= b.x - pad && wx <= b.x + b.w + pad;
-    const onBottom = Math.abs(wy - (b.y + b.h)) <= edgePad && wx >= b.x - pad && wx <= b.x + b.w + pad;
+    const inHeader = tx >= b.x - pad && tx <= b.x + Math.min(b.w, 160) && ty >= b.y - 26 / zoom && ty <= b.y + edgePad;
+    const onLeft = Math.abs(tx - b.x) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
+    const onRight = Math.abs(tx - (b.x + b.w)) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
+    const onTop = Math.abs(ty - b.y) <= edgePad && tx >= b.x - pad && tx <= b.x + b.w + pad;
+    const onBottom = Math.abs(ty - (b.y + b.h)) <= edgePad && tx >= b.x - pad && tx <= b.x + b.w + pad;
     return inHeader || onLeft || onRight || onTop || onBottom;
   }
-  return wx >= b.x - pad && wx <= b.x + b.w + pad && wy >= b.y - pad && wy <= b.y + b.h + pad;
+  return tx >= b.x - pad && tx <= b.x + b.w + pad && ty >= b.y - pad && ty <= b.y + b.h + pad;
 }
 
 export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: number, skipLocked = false) {
@@ -273,6 +286,29 @@ export function getConnectorMidpoint(el: CanvasElement): Point {
   return { x: (el.x + x2) / 2, y: (el.y + y2) / 2 };
 }
 
+export const LABELED_SHAPE_TYPES = [
+  'rect',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'star',
+  'hexagon',
+  'parallelogram',
+  'placeholder',
+] as const;
+
+export const SWAPPABLE_SHAPE_TYPES = [
+  'rect',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'star',
+  'hexagon',
+  'parallelogram',
+  'callout',
+  'placeholder',
+] as const;
+
 export function isEditableText(el?: CanvasElement | null): boolean {
   if (!el) return false;
   return (
@@ -283,6 +319,7 @@ export function isEditableText(el?: CanvasElement | null): boolean {
     el.type === 'arrow' ||
     el.type === 'line' ||
     el.type === 'pin' ||
+    (LABELED_SHAPE_TYPES as readonly string[]).includes(el.type) ||
     el.type.startsWith('wf-')
   );
 }

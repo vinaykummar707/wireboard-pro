@@ -41,6 +41,7 @@ import { CanvasZoomReadout, HistoryControls } from './components/BoardControls';
 import { flushBoardSave, getBoardDocument, useBoardStore } from './store/useBoardStore';
 import { readBoardBackup, writeBoardBackup, type PersistedBoard } from './store/boardStorage';
 import { WIREFRAME_NAMES } from './data/wireframeNames';
+import { ICON_BY_ID, WIREFRAME_ICONS } from './data/icons';
 import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
 import { getDescendantIds } from './utils/autoLayout';
@@ -465,6 +466,50 @@ export default function App() {
     }
   };
 
+  const insertIcon = (iconId: string) => {
+    const current = useBoardStore.getState();
+    const def = ICON_BY_ID[iconId];
+    if (!def) return;
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - 16, center.y - 16);
+    const element = makeEl('icon', {
+      x: pos.x,
+      y: pos.y,
+      w: 32,
+      h: 32,
+      stroke: current.style.stroke,
+      fill: 'transparent',
+      strokeWidth: 2,
+      iconName: iconId,
+    });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify(`Inserted ${def.name} icon`);
+  };
+
+  const insertShape = (shapeType: string) => {
+    const current = useBoardStore.getState();
+    const w = shapeType === 'divider' ? 240 : shapeType === 'placeholder' ? 200 : 120;
+    const h = shapeType === 'divider' ? 12 : shapeType === 'placeholder' ? 130 : 100;
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+    const element = makeEl(shapeType, {
+      x: pos.x,
+      y: pos.y,
+      w,
+      h,
+      stroke: current.style.stroke,
+      fill: shapeType === 'divider' ? 'transparent' : current.style.fill,
+      strokeWidth: shapeType === 'divider' ? 1.5 : current.style.strokeWidth,
+      ...(shapeType === 'placeholder' ? { text: 'Placeholder' } : {}),
+    });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify(`Inserted ${shapeType}`);
+  };
+
   const closeExport = () => {
     backupReadRef.current++;
     setPendingRestore(null);
@@ -667,6 +712,8 @@ export default function App() {
             setDrawerOpen(open);
           }}
           insertWireframe={(id) => { void insertWireframe(id); }}
+          insertIcon={insertIcon}
+          insertShape={insertShape}
           requestTemplate={(flow, opener) => requestPageAction({ kind: 'template', flow }, opener ?? libraryRef.current)}
           uploadImage={() => fileInputRef.current?.click()}
         />
@@ -1103,7 +1150,20 @@ export default function App() {
             label: `Insert ${name}`,
             run: () => { void insertWireframe(id); },
           }));
-          const all: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [...actions, ...wfItems];
+          const iconItems = WIREFRAME_ICONS.map((ic) => ({
+            id: `icon-${ic.id}`,
+            group: 'Icon',
+            label: `Icon: ${ic.name}`,
+            run: () => insertIcon(ic.id),
+          }));
+          const shapeItems = [
+            { id: 'sh-star', group: 'Shape', label: 'Insert Star', run: () => insertShape('star') },
+            { id: 'sh-hex', group: 'Shape', label: 'Insert Hexagon', run: () => insertShape('hexagon') },
+            { id: 'sh-para', group: 'Shape', label: 'Insert Flow I/O (Parallelogram)', run: () => insertShape('parallelogram') },
+            { id: 'sh-div', group: 'Shape', label: 'Insert Divider Line', run: () => insertShape('divider') },
+            { id: 'sh-ph', group: 'Shape', label: 'Insert X-Placeholder Box', run: () => insertShape('placeholder') },
+          ];
+          const all: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [...actions, ...shapeItems, ...wfItems, ...iconItems];
           const matches = (q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.group.toLowerCase().includes(q)) : all).slice(0, 14);
           return (
             <div className="flex flex-col gap-2">

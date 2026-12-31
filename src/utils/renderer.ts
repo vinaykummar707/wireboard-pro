@@ -1,6 +1,7 @@
-import type { ArrowHead, Bounds, CanvasElement, Point, StrokeStyle, ThemeMode } from '../types/canvas';
+import type { ArrowHead, Bounds, CanvasElement, Point, StrokeStyle, TextDecoration, ThemeMode, VerticalAlign } from '../types/canvas';
 import { getBounds, getConnectorMidpoint } from './geometry';
 import { getContrastTextColor } from '../theme/tokens';
+import { ICON_BY_ID } from '../data/icons';
 import { vectorPath, vectorTransform } from './vectorPath';
 import type { drawMidFiWireframe } from './renderMidFiWireframe';
 
@@ -8,7 +9,7 @@ export type DrawingContext = Pick<CanvasRenderingContext2D,
   'arc' | 'arcTo' | 'beginPath' | 'bezierCurveTo' | 'clip' | 'closePath' |
   'ellipse' | 'fill' | 'fillStyle' | 'fillText' | 'font' | 'globalAlpha' |
   'lineCap' | 'lineJoin' | 'lineTo' | 'lineWidth' | 'measureText' | 'moveTo' |
-  'quadraticCurveTo' | 'restore' | 'rotate' | 'save' | 'setLineDash' |
+  'quadraticCurveTo' | 'restore' | 'rotate' | 'save' | 'scale' | 'setLineDash' |
   'shadowBlur' | 'shadowColor' | 'shadowOffsetY' | 'stroke' | 'strokeStyle' |
   'textAlign' | 'textBaseline' | 'translate'
 > & Partial<Pick<CanvasRenderingContext2D, 'drawImage'>> & {
@@ -121,15 +122,12 @@ function drawHead(
   c.restore();
 }
 
-export function drawWrappedText(
-  c: DrawingContext,
+export function wrapTextLines(
+  c: Pick<DrawingContext, 'measureText'>,
   text: string,
-  x: number,
-  y: number,
-  maxW: number,
-  lineH: number,
-  align: CanvasTextAlign = 'left'
-) {
+  maxW: number
+): string[] {
+  const safeMaxW = Math.max(24, maxW);
   const paras = String(text || '').split('\n');
   const lines: string[] = [];
   for (const para of paras) {
@@ -137,18 +135,214 @@ export function drawWrappedText(
     let cur = '';
     for (const w of words) {
       const test = cur ? cur + ' ' + w : w;
-      if (c.measureText(test).width > maxW && cur) {
+      if (c.measureText(test).width > safeMaxW && cur) {
         lines.push(cur);
         cur = w;
       } else {
         cur = test;
       }
+      // Break long unbroken words / URLs cleanly so they never overflow
+      if (c.measureText(cur).width > safeMaxW && cur.length > 1) {
+        let chunk = '';
+        for (const ch of cur) {
+          if (c.measureText(chunk + ch).width > safeMaxW && chunk) {
+            lines.push(chunk);
+            chunk = ch;
+          } else {
+            chunk += ch;
+          }
+        }
+        cur = chunk;
+      }
     }
     lines.push(cur);
   }
+  return lines;
+}
+
+export function drawWrappedText(
+  c: DrawingContext,
+  text: string,
+  x: number,
+  y: number,
+  maxW: number,
+  lineH: number,
+  align: CanvasTextAlign = 'left',
+  opts?: { decoration?: TextDecoration; fontSize?: number; boxH?: number; vAlign?: VerticalAlign }
+) {
+  const lines = wrapTextLines(c, text, maxW);
+  const totalH = lines.length * lineH;
+  let startY = y;
+  if (opts?.boxH !== undefined && opts.vAlign && opts.vAlign !== 'top') {
+    if (opts.vAlign === 'middle') startY = y + Math.max(0, (opts.boxH - totalH) / 2);
+    else if (opts.vAlign === 'bottom') startY = y + Math.max(0, opts.boxH - totalH);
+  }
   c.textAlign = align;
   c.textBaseline = 'top';
-  lines.forEach((ln, i) => c.fillText(ln, x, y + i * lineH));
+  const deco = opts?.decoration;
+  const fsz = opts?.fontSize ?? Math.round(lineH / 1.3);
+  lines.forEach((ln, i) => {
+    const ly = startY + i * lineH;
+    c.fillText(ln, x, ly);
+    if (deco && deco !== 'none' && ln.trim()) {
+      const lw = c.measureText(ln).width;
+      const lx = align === 'center' ? x - lw / 2 : align === 'right' ? x - lw : x;
+      const decY = deco === 'underline' ? ly + fsz * 1.06 : ly + fsz * 0.54;
+      c.save();
+      c.strokeStyle = c.fillStyle as string;
+      c.lineWidth = Math.max(1, fsz * 0.075);
+      c.setLineDash([]);
+      c.beginPath();
+      c.moveTo(lx, decY);
+      c.lineTo(lx + lw, decY);
+      c.stroke();
+      c.restore();
+    }
+  });
+}
+
+function roundPolygonPath(c: DrawingContext, pts: Point[], radius: number) {
+  const n = pts.length;
+  if (n < 3) return;
+  const r = Math.max(0, radius);
+  c.beginPath();
+  if (r <= 0.5) {
+    c.moveTo(pts[0].x, pts[0].y);
+    for (let i = 1; i < n; i++) c.lineTo(pts[i].x, pts[i].y);
+    c.closePath();
+    return;
+  }
+  for (let i = 0; i < n; i++) {
+    const prev = pts[(i - 1 + n) % n];
+    const curr = pts[i];
+    const next = pts[(i + 1) % n];
+    const d1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const d2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const rr = Math.min(r, d1 * 0.35, d2 * 0.35);
+    const p1x = curr.x - ((curr.x - prev.x) / Math.max(0.001, d1)) * rr;
+    const p1y = curr.y - ((curr.y - prev.y) / Math.max(0.001, d1)) * rr;
+    const p2x = curr.x + ((next.x - curr.x) / Math.max(0.001, d2)) * rr;
+    const p2y = curr.y + ((next.y - curr.y) / Math.max(0.001, d2)) * rr;
+    if (i === 0) c.moveTo(p1x, p1y);
+    else c.lineTo(p1x, p1y);
+    c.quadraticCurveTo(curr.x, curr.y, p2x, p2y);
+  }
+  c.closePath();
+}
+
+function drawIconPaths(c: DrawingContext, iconId: string, b: Bounds, stroke: string, sw: number) {
+  const def = ICON_BY_ID[iconId] || ICON_BY_ID['star'];
+  const sx = b.w / 24;
+  const sy = b.h / 24;
+  const tx = (v: number) => b.x + v * sx;
+  const ty = (v: number) => b.y + v * sy;
+  const scaleAvg = Math.min(sx, sy);
+
+  c.save();
+  c.strokeStyle = stroke;
+  c.lineWidth = Math.max(1.25, sw * Math.max(0.5, scaleAvg));
+  c.lineCap = 'round';
+  c.lineJoin = 'round';
+  c.setLineDash([]);
+
+  for (const d of def.paths) {
+    const tokens = d.match(/[MLHVCQZ]|-?\d*\.?\d+/g);
+    if (!tokens) continue;
+    c.beginPath();
+    let idx = 0;
+    let cx = 0;
+    let cy = 0;
+    let cmd = '';
+    while (idx < tokens.length) {
+      const t = tokens[idx];
+      if (/^[MLHVCQZ]$/.test(t)) {
+        cmd = t;
+        idx++;
+        if (cmd === 'Z') {
+          c.closePath();
+          continue;
+        }
+      }
+      if (cmd === 'M') {
+        cx = parseFloat(tokens[idx++]);
+        cy = parseFloat(tokens[idx++]);
+        c.moveTo(tx(cx), ty(cy));
+        cmd = 'L';
+      } else if (cmd === 'L') {
+        cx = parseFloat(tokens[idx++]);
+        cy = parseFloat(tokens[idx++]);
+        c.lineTo(tx(cx), ty(cy));
+      } else if (cmd === 'H') {
+        cx = parseFloat(tokens[idx++]);
+        c.lineTo(tx(cx), ty(cy));
+      } else if (cmd === 'V') {
+        cy = parseFloat(tokens[idx++]);
+        c.lineTo(tx(cx), ty(cy));
+      } else if (cmd === 'C') {
+        const x1 = parseFloat(tokens[idx++]), y1 = parseFloat(tokens[idx++]);
+        const x2 = parseFloat(tokens[idx++]), y2 = parseFloat(tokens[idx++]);
+        cx = parseFloat(tokens[idx++]); cy = parseFloat(tokens[idx++]);
+        c.bezierCurveTo(tx(x1), ty(y1), tx(x2), ty(y2), tx(cx), ty(cy));
+      } else if (cmd === 'Q') {
+        const x1 = parseFloat(tokens[idx++]), y1 = parseFloat(tokens[idx++]);
+        cx = parseFloat(tokens[idx++]); cy = parseFloat(tokens[idx++]);
+        c.quadraticCurveTo(tx(x1), ty(y1), tx(cx), ty(cy));
+      } else {
+        idx++;
+      }
+    }
+    c.stroke();
+  }
+
+  if (def.circles) {
+    for (const [cx, cy, r] of def.circles) {
+      c.beginPath();
+      c.ellipse(tx(cx), ty(cy), Math.max(0.5, r * sx), Math.max(0.5, r * sy), 0, 0, Math.PI * 2);
+      if (r <= 1.45) {
+        c.fillStyle = stroke;
+        c.fill();
+      } else {
+        c.stroke();
+      }
+    }
+  }
+  c.restore();
+}
+
+function drawShapeLabel(
+  c: DrawingContext,
+  el: CanvasElement,
+  b: Bounds,
+  fill: string,
+  stroke: string,
+  isDark: boolean,
+  ACTIVE_FONT: string,
+  editingId: string | null,
+  padX = 12,
+  padY = 10
+) {
+  if (editingId === el.id || !el.text || !el.text.trim()) return;
+  const fsz = el.fontSize || 14;
+  const fStyle = el.fontStyle === 'italic' ? 'italic ' : '';
+  const fWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '500' : '600';
+  const align = el.textAlign || 'center';
+  const vAlign = el.verticalAlign || 'middle';
+  const lh = fsz * (el.lineHeight || 1.3);
+  const innerW = Math.max(24, b.w - padX * 2);
+  const innerH = Math.max(18, b.h - padY * 2);
+  const tx = align === 'center' ? b.x + padX + innerW / 2 : align === 'right' ? b.x + padX + innerW : b.x + padX;
+  c.fillStyle = el.textColor && el.textColor !== 'transparent'
+    ? el.textColor
+    : (fill !== 'transparent'
+        ? getContrastTextColor(fill, '#f8fafc', '#0f172a')
+        : (stroke !== 'transparent' ? stroke : (isDark ? '#f1f5f9' : '#0f172a')));
+  c.font = `${fStyle}${fWeight} ${fsz}px ${ACTIVE_FONT}`;
+  drawWrappedText(c, el.text, tx, b.y + padY, innerW, lh, align, {
+    decoration: el.textDecoration,
+    fontSize: fsz,
+    boxH: innerH,
+    vAlign,
+  });
 }
 
 function traceStroke(target: Pick<DrawingContext, 'moveTo' | 'lineTo' | 'quadraticCurveTo'>, points: Point[]) {
@@ -189,6 +383,14 @@ export function drawElement(
   const r = el.radius !== undefined ? el.radius : 10;
   const dash = getDashPattern(el.strokeStyle, sw);
   const b = prepared?.bounds ?? getBounds(el);
+  if ((el.rotation && el.rotation % 360 !== 0) || el.flipX || el.flipY) {
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    c.translate(cx, cy);
+    if (el.rotation && el.rotation % 360 !== 0) c.rotate((el.rotation * Math.PI) / 180);
+    if (el.flipX || el.flipY) c.scale(el.flipX ? -1 : 1, el.flipY ? -1 : 1);
+    c.translate(-cx, -cy);
+  }
 
   if (el.type === 'path' && el.vector) {
     const vector = el.vector;
@@ -241,9 +443,10 @@ export function drawElement(
           const angle = Math.atan2(end.y - prev.y, end.x - prev.x);
           c.setLineDash([]);
           drawHead(c, end.x, end.y, angle, head, sw, stroke);
-          if (head === 'double') {
+          const startHead = el.startArrowHead ?? (head === 'double' ? 'arrow' : 'none');
+          if (startHead !== 'none') {
             const p0 = pts[0], p1 = pts[Math.min(pts.length - 1, 3)];
-            drawHead(c, p0.x, p0.y, Math.atan2(p0.y - p1.y, p0.x - p1.x), 'arrow', sw, stroke);
+            drawHead(c, p0.x, p0.y, Math.atan2(p0.y - p1.y, p0.x - p1.x), startHead, sw, stroke);
           }
         }
       }
@@ -252,63 +455,167 @@ export function drawElement(
     roundRectPath(c, b.x, b.y, b.w, b.h, r);
     if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId);
   } else if (el.type === 'ellipse') {
     c.beginPath();
     c.ellipse(b.x + b.w / 2, b.y + b.h / 2, Math.max(1, b.w / 2), Math.max(1, b.h / 2), 0, 0, Math.PI * 2);
     if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(b.w * 0.16), Math.round(b.h * 0.16));
   } else if (el.type === 'diamond') {
     const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
-    c.beginPath();
-    c.moveTo(cx, b.y);
-    c.lineTo(b.x + b.w, cy);
-    c.lineTo(cx, b.y + b.h);
-    c.lineTo(b.x, cy);
-    c.closePath();
+    const dr = el.radius !== undefined ? el.radius : 0;
+    roundPolygonPath(c, [{ x: cx, y: b.y }, { x: b.x + b.w, y: cy }, { x: cx, y: b.y + b.h }, { x: b.x, y: cy }], dr);
     if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(b.w * 0.22), Math.round(b.h * 0.22));
   } else if (el.type === 'triangle') {
-    c.beginPath();
-    c.moveTo(b.x + b.w / 2, b.y);
-    c.lineTo(b.x + b.w, b.y + b.h);
-    c.lineTo(b.x, b.y + b.h);
-    c.closePath();
+    const tr = el.radius !== undefined ? el.radius : 0;
+    roundPolygonPath(c, [{ x: b.x + b.w / 2, y: b.y }, { x: b.x + b.w, y: b.y + b.h }, { x: b.x, y: b.y + b.h }], tr);
     if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, { x: b.x, y: b.y + b.h * 0.26, w: b.w, h: b.h * 0.72 }, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(b.w * 0.2), 6);
+  } else if (el.type === 'star') {
+    const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+    const rx = b.w / 2, ry = b.h / 2;
+    const pts: Point[] = [];
+    for (let i = 0; i < 10; i++) {
+      const ang = -Math.PI / 2 + (i * Math.PI) / 5;
+      const mul = i % 2 === 0 ? 1 : 0.42;
+      pts.push({ x: cx + Math.cos(ang) * rx * mul, y: cy + Math.sin(ang) * ry * mul });
+    }
+    roundPolygonPath(c, pts, 0);
+    if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
+    if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(b.w * 0.24), Math.round(b.h * 0.24));
+  } else if (el.type === 'hexagon') {
+    const dx = b.w * 0.22;
+    const cy = b.y + b.h / 2;
+    const hr = el.radius !== undefined ? el.radius : 0;
+    roundPolygonPath(c, [
+      { x: b.x + dx, y: b.y },
+      { x: b.x + b.w - dx, y: b.y },
+      { x: b.x + b.w, y: cy },
+      { x: b.x + b.w - dx, y: b.y + b.h },
+      { x: b.x + dx, y: b.y + b.h },
+      { x: b.x, y: cy },
+    ], hr);
+    if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
+    if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(dx + 6), 8);
+  } else if (el.type === 'parallelogram') {
+    const skew = Math.min(b.w * 0.22, 36);
+    const pr = el.radius !== undefined ? el.radius : 0;
+    roundPolygonPath(c, [
+      { x: b.x + skew, y: b.y },
+      { x: b.x + b.w, y: b.y },
+      { x: b.x + b.w - skew, y: b.y + b.h },
+      { x: b.x, y: b.y + b.h },
+    ], pr);
+    if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); }
+    if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
+    drawShapeLabel(c, el, b, fill, stroke, isDark, ACTIVE_FONT, editingId, Math.round(skew + 6), 8);
+  } else if (el.type === 'divider') {
+    c.beginPath();
+    c.setLineDash(dash);
+    c.strokeStyle = stroke;
+    c.lineWidth = Math.max(1, sw);
+    c.lineCap = 'round';
+    if (b.w >= b.h) {
+      const my = b.y + b.h / 2;
+      c.moveTo(b.x, my);
+      c.lineTo(b.x + b.w, my);
+    } else {
+      const mx = b.x + b.w / 2;
+      c.moveTo(mx, b.y);
+      c.lineTo(mx, b.y + b.h);
+    }
+    strokeWithSketch(c);
+    c.setLineDash([]);
+  } else if (el.type === 'placeholder') {
+    roundRectPath(c, b.x, b.y, b.w, b.h, r);
+    c.fillStyle = fill !== 'transparent' ? fill : (isDark ? 'rgba(148,163,184,0.08)' : '#f8fafc');
+    c.fill();
+    if (!noStroke) {
+      c.setLineDash(dash);
+      c.strokeStyle = stroke;
+      c.lineWidth = sw;
+      strokeWithSketch(c);
+      c.save();
+      c.globalAlpha *= 0.35;
+      c.lineWidth = Math.max(1, sw * 0.75);
+      c.beginPath();
+      c.moveTo(b.x + 2, b.y + 2);
+      c.lineTo(b.x + b.w - 2, b.y + b.h - 2);
+      c.moveTo(b.x + b.w - 2, b.y + 2);
+      c.lineTo(b.x + 2, b.y + b.h - 2);
+      c.stroke();
+      c.restore();
+    }
+    drawShapeLabel(c, el, b, fill !== 'transparent' ? fill : (isDark ? '#1e293b' : '#f8fafc'), stroke, isDark, ACTIVE_FONT, editingId);
+  } else if (el.type === 'icon') {
+    if (fill !== 'transparent') {
+      roundRectPath(c, b.x, b.y, b.w, b.h, Math.min(r, b.w / 2, b.h / 2));
+      c.fillStyle = fill;
+      c.fill();
+    }
+    const iconPad = fill !== 'transparent' ? Math.min(b.w, b.h) * 0.16 : 0;
+    const iconBounds = { x: b.x + iconPad, y: b.y + iconPad, w: Math.max(8, b.w - iconPad * 2), h: Math.max(8, b.h - iconPad * 2) };
+    const iconStroke = noStroke
+      ? (fill !== 'transparent' ? getContrastTextColor(fill, '#f8fafc', '#0f172a') : (isDark ? '#e3e3ea' : '#0f172a'))
+      : stroke;
+    drawIconPaths(c, el.iconName || 'star', iconBounds, iconStroke, sw);
   } else if (el.type === 'callout') {
     const tail = 14;
     const bh = Math.max(24, b.h - tail);
     const cr = el.radius !== undefined ? el.radius : 12;
-    roundRectPath(c, b.x, b.y, b.w, bh, cr);
-    if (fill !== 'transparent') { c.fillStyle = fill; c.fill(); } else { c.fillStyle = isDark ? '#232329' : '#ffffff'; c.fill(); }
+    const tailPos = el.calloutTail || 'bl';
+    const isTop = tailPos === 'tl' || tailPos === 'tr';
+    const isRight = tailPos === 'br' || tailPos === 'tr';
+    const bodyY = isTop ? b.y + tail : b.y;
+    const baseY = isTop ? bodyY + 1 : bodyY + bh - 1;
+    const tipY = isTop ? b.y : b.y + b.h;
+    const tLeft = isRight ? b.x + b.w - 38 : b.x + 22;
+    const tTip = isRight ? b.x + b.w - 12 : b.x + 12;
+    const tRight = isRight ? b.x + b.w - 22 : b.x + 38;
+    const resolvedFill = fill !== 'transparent' ? fill : (isDark ? '#232329' : '#ffffff');
+    roundRectPath(c, b.x, bodyY, b.w, bh, cr);
+    c.fillStyle = resolvedFill;
+    c.fill();
     if (!noStroke) { c.setLineDash(dash); c.strokeStyle = stroke; c.lineWidth = sw; strokeWithSketch(c); }
     c.beginPath();
-    c.moveTo(b.x + 22, b.y + bh - 1);
-    c.lineTo(b.x + 12, b.y + b.h);
-    c.lineTo(b.x + 38, b.y + bh - 1);
+    c.moveTo(tLeft, baseY);
+    c.lineTo(tTip, tipY);
+    c.lineTo(tRight, baseY);
     c.closePath();
-    c.fillStyle = fill !== 'transparent' ? fill : (isDark ? '#232329' : '#ffffff');
+    c.fillStyle = resolvedFill;
     c.fill();
     if (!noStroke) {
       c.setLineDash(dash);
       c.strokeStyle = stroke;
       c.lineWidth = sw;
       c.beginPath();
-      c.moveTo(b.x + 22, b.y + bh);
-      c.lineTo(b.x + 12, b.y + b.h);
-      c.lineTo(b.x + 38, b.y + bh);
+      c.moveTo(tLeft, isTop ? bodyY : bodyY + bh);
+      c.lineTo(tTip, tipY);
+      c.lineTo(tRight, isTop ? bodyY : bodyY + bh);
       strokeWithSketch(c);
       c.setLineDash([]);
     }
     if (editingId !== el.id && el.text) {
       const cf = el.fontSize || 13;
+      const cs = el.fontStyle === 'italic' ? 'italic ' : '';
       const cw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
       const ca = el.textAlign || 'left';
       const cMaxW = Math.max(40, b.w - 24);
       const cx = ca === 'center' ? b.x + 12 + cMaxW / 2 : ca === 'right' ? b.x + 12 + cMaxW : b.x + 12;
       c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (fill !== 'transparent' ? getContrastTextColor(fill, '#f8fafc', '#0f172a') : (isDark ? '#f1f5f9' : '#0f172a'));
-      c.font = `${cw} ${cf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, el.text, cx, b.y + 12, cMaxW, cf * 1.32, ca);
+      c.font = `${cs}${cw} ${cf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, el.text, cx, bodyY + 12, cMaxW, cf * (el.lineHeight || 1.32), ca, {
+        decoration: el.textDecoration,
+        fontSize: cf,
+        boxH: Math.max(16, bh - 24),
+        vAlign: el.verticalAlign || 'top',
+      });
     }
   } else if (el.type === 'line' || el.type === 'arrow') {
     const x2 = el.x2 ?? el.x + el.w;
@@ -353,10 +660,11 @@ export function drawElement(
     }
     strokeWithSketch(c);
     const head = el.arrowHead ?? (el.type === 'arrow' ? 'arrow' : 'none');
+    const startHead = el.startArrowHead ?? (head === 'double' ? 'arrow' : 'none');
     c.setLineDash([]);
     drawHead(c, x2, y2, endAngle, head, sw, stroke);
-    if (head === 'double') {
-      drawHead(c, el.x, el.y, startAngle, 'arrow', sw, stroke);
+    if (startHead !== 'none') {
+      drawHead(c, el.x, el.y, startAngle, startHead, sw, stroke);
     }
     if (editingId !== el.id && el.text && el.text.trim()) {
       const label = el.text.trim();
@@ -491,12 +799,18 @@ export function drawElement(
           c.fillText(line, b.x + offsetX, b.y + offsetY + i * fsize * 1.28, maxWidth);
         });
       } else {
+        const ts = el.fontStyle === 'italic' ? 'italic ' : '';
         const tw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
         const ta = el.textAlign || 'left';
         const tMaxW = Math.max(60, b.w);
         const tx = ta === 'center' ? b.x + tMaxW / 2 : ta === 'right' ? b.x + tMaxW : b.x + 2;
-        c.font = `${tw} ${fsize}px ${ACTIVE_FONT}`;
-        drawWrappedText(c, el.text || 'Text', tx, b.y + 2, tMaxW, fsize * 1.28, ta);
+        c.font = `${ts}${tw} ${fsize}px ${ACTIVE_FONT}`;
+        drawWrappedText(c, el.text || 'Text', tx, b.y + 2, tMaxW, fsize * (el.lineHeight || 1.28), ta, {
+          decoration: el.textDecoration,
+          fontSize: fsize,
+          boxH: Math.max(fsize, b.h - 4),
+          vAlign: el.verticalAlign || 'top',
+        });
       }
     }
   } else if (el.type === 'sticky') {
@@ -526,6 +840,7 @@ export function drawElement(
     }
     if (editingId !== el.id) {
       const sf = el.fontSize || 14;
+      const ss = el.fontStyle === 'italic' ? 'italic ' : '';
       const swWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '500';
       const sa = el.textAlign || 'left';
       const sMaxW = Math.max(40, b.w - 28);
@@ -534,8 +849,13 @@ export function drawElement(
       c.fillStyle = el.textColor && el.textColor !== 'transparent'
         ? el.textColor
         : getContrastTextColor(resolvedStickyBg, '#f8fafc', '#1e293b');
-      c.font = `${swWeight} ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, el.text || 'Sticky note', sx, b.y + 14, sMaxW, sf * 1.35, sa);
+      c.font = `${ss}${swWeight} ${sf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, el.text || 'Sticky note', sx, b.y + 14, sMaxW, sf * (el.lineHeight || 1.35), sa, {
+        decoration: el.textDecoration,
+        fontSize: sf,
+        boxH: Math.max(20, b.h - 28),
+        vAlign: el.verticalAlign || 'top',
+      });
     }
   } else if (el.type.startsWith('wf-')) {
     drawWireframe(c, el, b, stroke, fill, sw, dash, editingId === el.id, isDark, ACTIVE_FONT);

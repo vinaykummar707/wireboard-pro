@@ -32,22 +32,27 @@ function sanitizeElement(value: unknown): CanvasElement | undefined {
       !num(raw.x) || !num(raw.y) || !num(raw.w) || !num(raw.h)) return;
 
   const el = makeEl(raw.type, { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h });
-  for (const key of ['stroke', 'fill', 'text', 'textColor', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId'] as const) {
+  for (const key of ['stroke', 'fill', 'text', 'textColor', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId', 'iconName'] as const) {
     const value = raw[key];
     if (text(value)) el[key] = value;
   }
-  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize', 'pinNumber'] as const) {
+  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize', 'pinNumber', 'lineHeight', 'rotation'] as const) {
     const value = raw[key];
     if (num(value)) el[key] = value;
   }
-  for (const key of ['locked', 'hidden', 'containerOnly', 'clipContent'] as const) {
+  for (const key of ['locked', 'hidden', 'containerOnly', 'clipContent', 'flipX', 'flipY'] as const) {
     if (typeof raw[key] === 'boolean') el[key] = raw[key];
   }
   el.strokeStyle = option(raw.strokeStyle, ['solid', 'dashed', 'dotted']);
   el.arrowHead = option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
+  el.startArrowHead = option(raw.startArrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
   el.connectorStyle = option(raw.connectorStyle, ['straight', 'curved', 'elbow']);
   el.fontWeight = option(raw.fontWeight, ['normal', 'bold']);
+  el.fontStyle = option(raw.fontStyle, ['normal', 'italic']);
+  el.textDecoration = option(raw.textDecoration, ['none', 'underline', 'line-through']);
   el.textAlign = option(raw.textAlign, ['left', 'center', 'right']);
+  el.verticalAlign = option(raw.verticalAlign, ['top', 'middle', 'bottom']);
+  el.calloutTail = option(raw.calloutTail, ['bl', 'br', 'tl', 'tr']);
   el.layoutPosition = option(raw.layoutPosition === 'auto' ? 'flow' : raw.layoutPosition, ['flow', 'absolute']);
   el.alignSelf = option(raw.alignSelf, ['auto', 'start', 'center', 'end', 'stretch']);
   el.flexGrow = option(raw.flexGrow, [0, 1]);

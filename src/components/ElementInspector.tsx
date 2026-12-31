@@ -12,6 +12,7 @@ import {
   IconArrowsVertical,
   IconArrowUp,
   IconBan,
+  IconArrowLeft,
   IconBold,
   IconBorderCornerPill,
   IconBorderCornerRounded,
@@ -34,6 +35,9 @@ import {
   IconDropletHalf2,
   IconDropletOff,
   IconEdit,
+  IconFlipHorizontal,
+  IconFlipVertical,
+  IconItalic,
   IconLayersOff,
   IconLayersUnion,
   IconLetterT,
@@ -60,8 +64,13 @@ import {
   IconPlus,
   IconPointFilled,
   IconPower,
+  IconRotate,
+  IconRotateClockwise,
+  IconShape,
   IconSlash,
   IconSpace,
+  IconStrikethrough,
+  IconUnderline,
   IconTextDecrease,
   IconTextIncrease,
   IconTrash,
@@ -76,7 +85,7 @@ import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
 import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
 import { makeEl } from '../data/templates';
-import { getBounds, isEditableText, syncBoundConnectors } from '../utils/geometry';
+import { getBounds, isEditableText, LABELED_SHAPE_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
 import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
@@ -89,7 +98,9 @@ import {
   type CanvasElement,
   type ChildAlignSelf,
   type ChildLayoutPosition,
+  type CalloutTail,
   type ConnectorStyle,
+  type VerticalAlign,
   type FrameAutoLayout,
   type HandFontId,
   type StrokeStyle,
@@ -459,11 +470,20 @@ export const ElementInspector = memo(function ElementInspector({
   const curWidth = selectedEl ? (selectedEl.strokeWidth || 2) : store.style.strokeWidth;
   const curDash = selectedEl ? (selectedEl.strokeStyle || 'solid') : store.style.strokeStyle;
   const curArrow = selectedEl ? (selectedEl.arrowHead ?? (selectedEl.type === 'arrow' ? 'arrow' : 'none')) : store.style.arrowHead;
+  const curStartArrow: ArrowHead = selectedEl
+    ? (selectedEl.startArrowHead ?? (curArrow === 'double' ? 'arrow' : 'none'))
+    : (store.style.startArrowHead ?? 'none');
   const curConn: ConnectorStyle = selectedEl ? (selectedEl.connectorStyle || 'straight') : store.style.connectorStyle;
   const curRadius = selectedEl ? (selectedEl.radius !== undefined ? selectedEl.radius : 10) : store.style.radius;
   const curFontSize = selectedEl ? (selectedEl.fontSize || 14) : store.style.fontSize;
   const curFontWeight = selectedEl?.fontWeight ?? store.style.fontWeight ?? 'normal';
+  const curFontStyle = selectedEl?.fontStyle ?? store.style.fontStyle ?? 'normal';
+  const curTextDecoration = selectedEl?.textDecoration ?? store.style.textDecoration ?? 'none';
   const curTextAlign = selectedEl?.textAlign ?? store.style.textAlign ?? 'left';
+  const curVerticalAlign: VerticalAlign = selectedEl?.verticalAlign ?? store.style.verticalAlign ?? ((LABELED_SHAPE_TYPES as readonly string[]).includes(selectedEl?.type || '') ? 'middle' : 'top');
+  const curLineHeight = selectedEl?.lineHeight ?? store.style.lineHeight ?? 1.3;
+  const curRotation = selectedEl?.rotation ?? 0;
+  const curCalloutTail: CalloutTail = selectedEl?.calloutTail ?? store.style.calloutTail ?? 'bl';
   const curTextColor = selectedEl?.textColor ?? '';
 
   const swapStrokeAndFill = () => {
@@ -551,12 +571,16 @@ export const ElementInspector = memo(function ElementInspector({
   const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text'].includes(type)));
   const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
   const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
-  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'callout', 'frame', 'sticky'].includes(type) || type.startsWith('wf-'));
-  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin'].includes(type) || type.startsWith('wf-'));
+  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'diamond', 'triangle', 'hexagon', 'parallelogram', 'placeholder', 'callout', 'frame', 'sticky', 'icon'].includes(type) || type.startsWith('wf-'));
+  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin', ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
   const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
   const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(selectedEl.type));
   const isTextOnlySelection = types.length > 0 && allTypes((type) => type === 'text');
-  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin'].includes(type));
+  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin', ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type));
+  const canTransform = selectedElsForGrp.length > 0 && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'frame'].includes(type));
+  const canSwapShape = selectedElsForGrp.length > 0 && allTypes((type) => (SWAPPABLE_SHAPE_TYPES as readonly string[]).includes(type));
+  const isCalloutSelection = selectedElsForGrp.length > 0 && allTypes((type) => type === 'callout');
+  const isIconSelection = selectedElsForGrp.length > 0 && allTypes((type) => type === 'icon');
   const iconBtn = `h-10 w-10 shrink-0 rounded-xl ${hoverItem}`;
 
   return (
@@ -770,28 +794,52 @@ export const ElementInspector = memo(function ElementInspector({
               : <IconMinus size={20} stroke={2} />
           }
         >
-          {(close) => (
-            <div className="flex flex-col gap-2 text-[11px]">
-              <span className="font-semibold opacity-70">Arrowhead</span>
-              <div className="grid grid-cols-5 gap-1.5">
-                {([
-                  { id: 'none' as ArrowHead, label: 'None', icon: <IconMinus size={18} stroke={2} /> },
-                  { id: 'arrow' as ArrowHead, label: 'Arrow', icon: <IconArrowRight size={18} stroke={2} /> },
-                  { id: 'double' as ArrowHead, label: 'Double', icon: <IconArrowsLeftRight size={18} stroke={2} /> },
-                  { id: 'dot' as ArrowHead, label: 'Dot', icon: <IconPointFilled size={18} /> },
-                  { id: 'diamond' as ArrowHead, label: 'Diamond', icon: <IconDiamond size={18} stroke={2} /> },
-                ]).map((opt) => (
-                  <AriaToggle
-                    key={opt.id}
-                    isSelected={curArrow === opt.id}
-                    onChange={() => { store.updateStyle({ arrowHead: opt.id }); close(); }}
-                    title={opt.label}
-                    aria-label={opt.label}
-                    className={`h-9 w-9 rounded-xl ${curArrow === opt.id ? activePill : hoverItem}`}
-                  >
-                    {opt.icon}
-                  </AriaToggle>
-                ))}
+          {() => (
+            <div className="flex flex-col gap-2.5 text-[11px]">
+              <div className="flex flex-col gap-1.5">
+                <span className="font-semibold opacity-70">End Arrowhead</span>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {([
+                    { id: 'none' as ArrowHead, label: 'End: None', icon: <IconMinus size={18} stroke={2} /> },
+                    { id: 'arrow' as ArrowHead, label: 'End: Arrow', icon: <IconArrowRight size={18} stroke={2} /> },
+                    { id: 'double' as ArrowHead, label: 'Both: Double Arrow', icon: <IconArrowsLeftRight size={18} stroke={2} /> },
+                    { id: 'dot' as ArrowHead, label: 'End: Dot', icon: <IconPointFilled size={18} /> },
+                    { id: 'diamond' as ArrowHead, label: 'End: Diamond', icon: <IconDiamond size={18} stroke={2} /> },
+                  ]).map((opt) => (
+                    <AriaToggle
+                      key={opt.id}
+                      isSelected={curArrow === opt.id}
+                      onChange={() => store.updateStyle({ arrowHead: opt.id, ...(opt.id === 'double' ? { startArrowHead: 'arrow' } : {}) })}
+                      title={opt.label}
+                      aria-label={opt.label}
+                      className={`h-9 w-9 rounded-xl ${curArrow === opt.id ? activePill : hoverItem}`}
+                    >
+                      {opt.icon}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Start Cap</span>
+                <div className="grid grid-cols-4 gap-1.5">
+                  {([
+                    { id: 'none' as ArrowHead, label: 'Start: None', icon: <IconMinus size={16} stroke={2} /> },
+                    { id: 'arrow' as ArrowHead, label: 'Start: Arrow', icon: <IconArrowLeft size={16} stroke={2} /> },
+                    { id: 'dot' as ArrowHead, label: 'Start: Dot', icon: <IconPointFilled size={16} /> },
+                    { id: 'diamond' as ArrowHead, label: 'Start: Diamond', icon: <IconDiamond size={16} stroke={2} /> },
+                  ]).map((opt) => (
+                    <AriaToggle
+                      key={opt.id}
+                      isSelected={curStartArrow === opt.id}
+                      onChange={() => store.updateStyle({ startArrowHead: opt.id, ...(curArrow === 'double' && opt.id === 'none' ? { arrowHead: 'arrow' } : {}) })}
+                      title={opt.label}
+                      aria-label={opt.label}
+                      className={`h-8 rounded-lg ${curStartArrow === opt.id ? activePill : hoverItem}`}
+                    >
+                      {opt.icon}
+                    </AriaToggle>
+                  ))}
+                </div>
               </div>
             </div>
           )}
@@ -860,9 +908,9 @@ export const ElementInspector = memo(function ElementInspector({
                 >
                   <IconMinus size={14} stroke={2} />
                 </AriaButton>
-                <span className="min-w-[34px] text-center font-mono">{curRadius}px</span>
+                <span className="min-w-[38px] text-center font-mono">{curRadius >= 999 ? 'Pill' : `${curRadius}px`}</span>
                 <AriaButton
-                  onPress={() => store.updateStyle({ radius: Math.min(36, curRadius + 2) })}
+                  onPress={() => store.updateStyle({ radius: Math.min(999, curRadius + 4) })}
                   title="Increase radius"
                   aria-label="Increase radius"
                   className={`h-7 w-7 rounded-lg ${hoverItem}`}
@@ -876,7 +924,7 @@ export const ElementInspector = memo(function ElementInspector({
                 { v: 0, l: 'Sharp', icon: <IconBorderCornerSquare size={18} stroke={2} /> },
                 { v: 8, l: 'Soft', icon: <IconBorderCornerRounded size={18} stroke={2} /> },
                 { v: 18, l: 'Round', icon: <IconBorderCornerPill size={18} stroke={2} /> },
-                { v: 32, l: 'Pill', icon: <IconCircle size={18} stroke={2} /> },
+                { v: 999, l: 'Full Pill', icon: <IconCircle size={18} stroke={2} /> },
               ]).map((c) => (
                 <AriaToggle
                   key={c.v}
@@ -894,14 +942,14 @@ export const ElementInspector = memo(function ElementInspector({
         </AriaPopover>
       )}
 
-      {/* Font Size */}
+      {/* Typography: Size, Presets, Format (B/I/U/S), Alignment & Line Height */}
       {canText && (
         <AriaPopover
           isDark={isDark}
-          title={`Text size: ${curFontSize}px`}
-          aria-label="Text size"
+          title={`Typography: ${curFontSize}px`}
+          aria-label="Typography"
           triggerClassName={iconBtn}
-          popoverClassName="w-56 p-3"
+          popoverClassName="w-64 p-3"
           trigger={<IconTypography size={20} stroke={2} />}
         >
           <div className="flex flex-col gap-2.5 text-[11px]">
@@ -909,16 +957,27 @@ export const ElementInspector = memo(function ElementInspector({
               <span>Font size</span>
               <div className="flex items-center gap-1">
                 <AriaButton
-                  onPress={() => store.updateStyle({ fontSize: Math.max(10, curFontSize - 2) })}
+                  onPress={() => store.updateStyle({ fontSize: Math.max(8, curFontSize - 2) })}
                   title="Decrease font size"
                   aria-label="Decrease font size"
                   className={`h-7 w-7 rounded-lg ${hoverItem}`}
                 >
                   <IconTextDecrease size={15} stroke={2} />
                 </AriaButton>
-                <span className="min-w-[34px] text-center font-mono">{curFontSize}px</span>
+                <input
+                  type="number"
+                  min={8}
+                  max={96}
+                  aria-label="Custom font size"
+                  value={curFontSize}
+                  onChange={(e) => {
+                    const n = Math.max(8, Math.min(96, parseInt(e.target.value || '14', 10)));
+                    if (Number.isFinite(n)) store.updateStyle({ fontSize: n });
+                  }}
+                  className={`h-7 w-12 rounded-lg border text-center font-mono text-[11px] font-semibold outline-none ${isDark ? 'border-white/15 bg-black/25 text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-800'}`}
+                />
                 <AriaButton
-                  onPress={() => store.updateStyle({ fontSize: Math.min(48, curFontSize + 2) })}
+                  onPress={() => store.updateStyle({ fontSize: Math.min(96, curFontSize + 2) })}
                   title="Increase font size"
                   aria-label="Increase font size"
                   className={`h-7 w-7 rounded-lg ${hoverItem}`}
@@ -927,35 +986,72 @@ export const ElementInspector = memo(function ElementInspector({
                 </AriaButton>
               </div>
             </div>
-            <div className="grid grid-cols-5 gap-1.5">
-              {[12, 14, 18, 24, 32].map((sz) => (
+            {/* Hierarchy Style Presets */}
+            <div className="grid grid-cols-5 gap-1">
+              {([
+                { label: 'H1', sz: 36, wt: 'bold' as const },
+                { label: 'H2', sz: 24, wt: 'bold' as const },
+                { label: 'H3', sz: 18, wt: 'bold' as const },
+                { label: 'Body', sz: 14, wt: 'normal' as const },
+                { label: 'Cap', sz: 12, wt: 'normal' as const },
+              ]).map((p) => (
                 <AriaToggle
-                  key={sz}
-                  isSelected={curFontSize === sz}
-                  onChange={() => store.updateStyle({ fontSize: sz })}
-                  title={`${sz}px`}
-                  aria-label={`${sz}px`}
-                  className={`h-9 rounded-xl font-mono font-semibold ${curFontSize === sz ? activePill : hoverItem}`}
+                  key={p.label}
+                  isSelected={curFontSize === p.sz && curFontWeight === p.wt}
+                  onChange={() => store.updateStyle({ fontSize: p.sz, fontWeight: p.wt })}
+                  title={`${p.label} (${p.sz}px)`}
+                  aria-label={`${p.label} ${p.sz}px`}
+                  className={`h-8 rounded-lg font-semibold ${curFontSize === p.sz && curFontWeight === p.wt ? activePill : hoverItem}`}
                 >
-                  {sz}
+                  {p.label}
                 </AriaToggle>
               ))}
             </div>
+            {/* Format: Bold, Italic, Underline, Strikethrough */}
             <div className="flex items-center justify-between border-t border-current/10 pt-2">
-              <AriaToggle
-                isSelected={curFontWeight === 'bold'}
-                onChange={(isSel) => store.updateStyle({ fontWeight: isSel ? 'bold' : 'normal' })}
-                title="Bold"
-                aria-label="Bold text"
-                className={`h-8 w-8 rounded-lg ${curFontWeight === 'bold' ? activePill : hoverItem}`}
-              >
-                <IconBold size={16} stroke={2.2} />
-              </AriaToggle>
+              <div className="flex items-center gap-1">
+                <AriaToggle
+                  isSelected={curFontWeight === 'bold'}
+                  onChange={(isSel) => store.updateStyle({ fontWeight: isSel ? 'bold' : 'normal' })}
+                  title="Bold"
+                  aria-label="Bold text"
+                  className={`h-8 w-8 rounded-lg ${curFontWeight === 'bold' ? activePill : hoverItem}`}
+                >
+                  <IconBold size={15} stroke={2.2} />
+                </AriaToggle>
+                <AriaToggle
+                  isSelected={curFontStyle === 'italic'}
+                  onChange={(isSel) => store.updateStyle({ fontStyle: isSel ? 'italic' : 'normal' })}
+                  title="Italic"
+                  aria-label="Italic text"
+                  className={`h-8 w-8 rounded-lg ${curFontStyle === 'italic' ? activePill : hoverItem}`}
+                >
+                  <IconItalic size={15} stroke={2} />
+                </AriaToggle>
+                <AriaToggle
+                  isSelected={curTextDecoration === 'underline'}
+                  onChange={(isSel) => store.updateStyle({ textDecoration: isSel ? 'underline' : 'none' })}
+                  title="Underline"
+                  aria-label="Underline text"
+                  className={`h-8 w-8 rounded-lg ${curTextDecoration === 'underline' ? activePill : hoverItem}`}
+                >
+                  <IconUnderline size={15} stroke={2} />
+                </AriaToggle>
+                <AriaToggle
+                  isSelected={curTextDecoration === 'line-through'}
+                  onChange={(isSel) => store.updateStyle({ textDecoration: isSel ? 'line-through' : 'none' })}
+                  title="Strikethrough"
+                  aria-label="Strikethrough text"
+                  className={`h-8 w-8 rounded-lg ${curTextDecoration === 'line-through' ? activePill : hoverItem}`}
+                >
+                  <IconStrikethrough size={15} stroke={2} />
+                </AriaToggle>
+              </div>
               <div className="flex items-center gap-1">
                 {([
-                  { id: 'left' as const, label: 'Align left', icon: <IconAlignLeft size={16} stroke={2} /> },
-                  { id: 'center' as const, label: 'Align center', icon: <IconAlignCenter size={16} stroke={2} /> },
-                  { id: 'right' as const, label: 'Align right', icon: <IconAlignRight size={16} stroke={2} /> },
+                  { id: 'left' as const, label: 'Align left', icon: <IconAlignLeft size={15} stroke={2} /> },
+                  { id: 'center' as const, label: 'Align center', icon: <IconAlignCenter size={15} stroke={2} /> },
+                  { id: 'right' as const, label: 'Align right', icon: <IconAlignRight size={15} stroke={2} /> },
                 ]).map((a) => (
                   <AriaToggle
                     key={a.id}
@@ -963,9 +1059,48 @@ export const ElementInspector = memo(function ElementInspector({
                     onChange={() => store.updateStyle({ textAlign: a.id })}
                     title={a.label}
                     aria-label={a.label}
-                    className={`h-8 w-8 rounded-lg ${curTextAlign === a.id ? activePill : hoverItem}`}
+                    className={`h-8 w-7 rounded-lg ${curTextAlign === a.id ? activePill : hoverItem}`}
                   >
                     {a.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
+            {/* Vertical Align & Line Height */}
+            <div className="flex items-center justify-between border-t border-current/10 pt-2">
+              <div className="flex items-center gap-1">
+                {([
+                  { id: 'top' as VerticalAlign, label: 'Vertical top', icon: <IconLayoutAlignTop size={15} stroke={2} /> },
+                  { id: 'middle' as VerticalAlign, label: 'Vertical middle', icon: <IconLayoutAlignMiddle size={15} stroke={2} /> },
+                  { id: 'bottom' as VerticalAlign, label: 'Vertical bottom', icon: <IconLayoutAlignBottom size={15} stroke={2} /> },
+                ]).map((va) => (
+                  <AriaToggle
+                    key={va.id}
+                    isSelected={curVerticalAlign === va.id}
+                    onChange={() => store.updateStyle({ verticalAlign: va.id })}
+                    title={va.label}
+                    aria-label={va.label}
+                    className={`h-7 w-7 rounded-lg ${curVerticalAlign === va.id ? activePill : hoverItem}`}
+                  >
+                    {va.icon}
+                  </AriaToggle>
+                ))}
+              </div>
+              <div className="flex items-center gap-1">
+                {([
+                  { v: 1.15, l: 'Tight' },
+                  { v: 1.35, l: 'Normal' },
+                  { v: 1.6, l: 'Loose' },
+                ]).map((lh) => (
+                  <AriaToggle
+                    key={lh.l}
+                    isSelected={Math.abs(curLineHeight - lh.v) < 0.08}
+                    onChange={() => store.updateStyle({ lineHeight: lh.v })}
+                    title={`Line height: ${lh.l} (${lh.v})`}
+                    aria-label={`Line height ${lh.l}`}
+                    className={`h-7 rounded-lg px-1.5 text-[10px] font-semibold ${Math.abs(curLineHeight - lh.v) < 0.08 ? activePill : hoverItem}`}
+                  >
+                    {lh.l}
                   </AriaToggle>
                 ))}
               </div>
@@ -1034,9 +1169,11 @@ export const ElementInspector = memo(function ElementInspector({
           selectedKey={selectedEl ? (HAND_FONTS.find((f) => f.family === selectedEl.fontFamily)?.id || store.canvasFont) : store.canvasFont}
           onSelectionChange={(key) => {
             const id = key as HandFontId;
-            if (selectedEl) {
+            const current = useBoardStore.getState();
+            if (current.selectedIds.length > 0) {
               const fam = HAND_FONTS.find((f) => f.id === id)?.family || HAND_FONTS[0].family;
-              store.setElements(useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, fontFamily: fam } : el)), true);
+              const selSet = new Set(current.selectedIds);
+              store.setElements(current.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, fontFamily: fam } : el)), true);
             } else {
               store.setCanvasFont(id);
             }
@@ -1049,6 +1186,178 @@ export const ElementInspector = memo(function ElementInspector({
             style: { fontFamily: f.family, fontSize: '13px' },
           }))}
         />
+      )}
+
+      {/* Transform: Rotate, Flip, Swap Shape, Callout Tail & Icon Size */}
+      {canTransform && (
+        <AriaPopover
+          isDark={isDark}
+          title={curRotation ? `Transform (${curRotation}°)` : 'Rotate, Flip & Shape'}
+          aria-label="Transform and shape options"
+          triggerClassName={iconBtn}
+          popoverClassName="w-64 p-3"
+          trigger={canSwapShape ? <IconShape size={20} stroke={2} /> : <IconRotateClockwise size={20} stroke={2} />}
+        >
+          <div className="flex flex-col gap-2.5 text-[11px]">
+            {/* Rotate & Flip */}
+            <div className="flex items-center justify-between font-semibold opacity-70">
+              <span>Rotate & Flip</span>
+              <span className="font-mono">{((curRotation % 360) + 360) % 360}°</span>
+            </div>
+            <div className="flex items-center gap-1">
+              <AriaButton
+                onPress={() => {
+                  const cur = useBoardStore.getState();
+                  const selSet = new Set(cur.selectedIds);
+                  store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, rotation: ((el.rotation || 0) - 90 + 360) % 360 } : el)), true);
+                }}
+                title="Rotate -90°"
+                aria-label="Rotate counter-clockwise 90 degrees"
+                className={`h-8 flex-1 rounded-lg ${hoverItem}`}
+              >
+                <IconRotate size={15} stroke={2} />
+              </AriaButton>
+              <AriaButton
+                onPress={() => {
+                  const cur = useBoardStore.getState();
+                  const selSet = new Set(cur.selectedIds);
+                  store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, rotation: ((el.rotation || 0) + 90) % 360 } : el)), true);
+                }}
+                title="Rotate +90°"
+                aria-label="Rotate clockwise 90 degrees"
+                className={`h-8 flex-1 rounded-lg ${hoverItem}`}
+              >
+                <IconRotateClockwise size={15} stroke={2} />
+              </AriaButton>
+              <input
+                type="number"
+                min={0}
+                max={359}
+                aria-label="Rotation angle"
+                value={((curRotation % 360) + 360) % 360}
+                onChange={(e) => {
+                  const deg = ((parseInt(e.target.value || '0', 10) % 360) + 360) % 360;
+                  const cur = useBoardStore.getState();
+                  const selSet = new Set(cur.selectedIds);
+                  store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, rotation: deg } : el)), true);
+                }}
+                className={`h-8 w-14 rounded-lg border text-center font-mono text-[11px] font-semibold outline-none ${isDark ? 'border-white/15 bg-black/25 text-slate-100' : 'border-slate-200 bg-slate-50 text-slate-800'}`}
+              />
+              <AriaToggle
+                isSelected={Boolean(selectedEl?.flipX)}
+                onChange={() => {
+                  const cur = useBoardStore.getState();
+                  const selSet = new Set(cur.selectedIds);
+                  store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, flipX: !el.flipX } : el)), true);
+                }}
+                title="Flip Horizontal"
+                aria-label="Flip Horizontal"
+                className={`h-8 w-8 rounded-lg ${selectedEl?.flipX ? activePill : hoverItem}`}
+              >
+                <IconFlipHorizontal size={15} stroke={2} />
+              </AriaToggle>
+              <AriaToggle
+                isSelected={Boolean(selectedEl?.flipY)}
+                onChange={() => {
+                  const cur = useBoardStore.getState();
+                  const selSet = new Set(cur.selectedIds);
+                  store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, flipY: !el.flipY } : el)), true);
+                }}
+                title="Flip Vertical"
+                aria-label="Flip Vertical"
+                className={`h-8 w-8 rounded-lg ${selectedEl?.flipY ? activePill : hoverItem}`}
+              >
+                <IconFlipVertical size={15} stroke={2} />
+              </AriaToggle>
+            </div>
+
+            {/* Icon Size Presets */}
+            {isIconSelection && (
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Icon Size</span>
+                <div className="grid grid-cols-5 gap-1">
+                  {[16, 20, 24, 32, 48].map((sz) => (
+                    <AriaButton
+                      key={sz}
+                      onPress={() => {
+                        const cur = useBoardStore.getState();
+                        const selSet = new Set(cur.selectedIds);
+                        store.setElements(cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, w: sz, h: sz } : el)), true);
+                      }}
+                      title={`${sz}×${sz}px`}
+                      className={`h-7 rounded-lg font-mono text-[10px] font-semibold ${selectedEl?.w === sz && selectedEl?.h === sz ? activePill : hoverItem}`}
+                    >
+                      {sz}
+                    </AriaButton>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Callout Tail Direction */}
+            {isCalloutSelection && (
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Callout Tail</span>
+                <div className="grid grid-cols-4 gap-1">
+                  {([
+                    { id: 'bl' as CalloutTail, label: 'Bottom Left', glyph: '↙' },
+                    { id: 'br' as CalloutTail, label: 'Bottom Right', glyph: '↘' },
+                    { id: 'tl' as CalloutTail, label: 'Top Left', glyph: '↖' },
+                    { id: 'tr' as CalloutTail, label: 'Top Right', glyph: '↗' },
+                  ]).map((t) => (
+                    <AriaToggle
+                      key={t.id}
+                      isSelected={curCalloutTail === t.id}
+                      onChange={() => store.updateStyle({ calloutTail: t.id })}
+                      title={t.label}
+                      aria-label={t.label}
+                      className={`h-8 rounded-lg text-sm font-bold ${curCalloutTail === t.id ? activePill : hoverItem}`}
+                    >
+                      {t.glyph}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Swap Shape In-Place */}
+            {canSwapShape && (
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Swap Shape</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { id: 'rect', label: 'Rect' },
+                    { id: 'ellipse', label: 'Ellipse' },
+                    { id: 'diamond', label: 'Diamond' },
+                    { id: 'triangle', label: 'Triangle' },
+                    { id: 'star', label: 'Star' },
+                    { id: 'hexagon', label: 'Hexagon' },
+                    { id: 'parallelogram', label: 'Flow I/O' },
+                    { id: 'callout', label: 'Callout' },
+                    { id: 'placeholder', label: 'X-Box' },
+                  ]).map((sh) => (
+                    <AriaToggle
+                      key={sh.id}
+                      isSelected={selectedEl?.type === sh.id}
+                      onChange={() => {
+                        const cur = useBoardStore.getState();
+                        const selSet = new Set(cur.selectedIds);
+                        const next = cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, type: sh.id } : el));
+                        syncBoundConnectors(next);
+                        store.setElements(next, true);
+                      }}
+                      title={`Convert to ${sh.label}`}
+                      aria-label={`Convert to ${sh.label}`}
+                      className={`h-7 rounded-lg text-[10px] font-semibold ${selectedEl?.type === sh.id ? activePill : hoverItem}`}
+                    >
+                      {sh.label}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </AriaPopover>
       )}
 
       {/* Frame Size Presets (when Frame tool active or Frame selected) */}

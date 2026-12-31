@@ -96,6 +96,7 @@ export class SvgDrawingContext implements DrawingContext {
   restore() { this.state = this.stack.pop() ?? this.state; }
   translate(x: number, y: number) { this.state.transform += ` translate(${x} ${y})`; }
   rotate(angle: number) { this.state.transform += ` rotate(${angle * 180 / Math.PI})`; }
+  scale(x: number, y: number) { this.state.transform += ` scale(${x} ${y})`; }
   setLineDash(dash: number[]) { this.state.dash = dash; }
 
   beginPath() {

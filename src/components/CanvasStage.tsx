@@ -2,8 +2,8 @@ import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffe
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
-import { getAnchorPoint, getBounds, getConnectorMidpoint, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
-import { drawElement, roundRectPath, type DrawingContext } from '../utils/renderer';
+import { getAnchorPoint, getBounds, getConnectorMidpoint, hitTestElement, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
+import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
@@ -915,14 +915,33 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const current = useBoardStore.getState();
     const keepNewSticky = !commit && session.isNew && (session.element.type === 'sticky' || session.element.type === 'pin');
     if ((!commit && !keepNewSticky) || session.pageId !== current.activePageId) return;
-    const updated = { ...session.element, text: editText };
+    let nextH = session.element.h;
+    if (session.element.type === 'text' || session.element.type === 'sticky') {
+      const ctx = canvasRef.current?.getContext('2d');
+      if (ctx) {
+        const fsz = session.element.fontSize || (session.element.type === 'sticky' ? 14 : 18);
+        const lh = fsz * (session.element.lineHeight || (session.element.type === 'sticky' ? 1.35 : 1.28));
+        const fam = session.element.fontFamily || activeFontFamily;
+        const fw = session.element.fontWeight === 'bold' ? '700' : '500';
+        const fs = session.element.fontStyle === 'italic' ? 'italic ' : '';
+        ctx.save();
+        ctx.font = `${fs}${fw} ${fsz}px ${fam}`;
+        const padX = session.element.type === 'sticky' ? 28 : 4;
+        const padY = session.element.type === 'sticky' ? 28 : 8;
+        const lines = wrapTextLines(ctx, editText, Math.max(40, Math.abs(session.element.w) - padX));
+        ctx.restore();
+        const neededH = Math.ceil(lines.length * lh + padY);
+        if (neededH > nextH) nextH = neededH;
+      }
+    }
+    const updated = { ...session.element, text: editText, h: nextH };
     if (session.isNew) {
       current.setElements([...current.elements, updated], true);
       current.setSelectedIds([updated.id]);
       current.setTool('select');
     } else {
       current.setElements(current.elements.map((el) =>
-        el.id === updated.id && !el.locked ? { ...el, text: editText } : el
+        el.id === updated.id && !el.locked ? { ...el, text: editText, h: nextH } : el
       ), true);
     }
   };
@@ -1200,16 +1219,17 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       markDirty();
       return;
     }
+    const mods = { shift: e.shiftKey, alt: e.altKey };
     const it = interactRef.current;
     if (it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group' || it?.connector) {
-      pendingMoveRef.current = () => applyPointerMove(pt);
+      pendingMoveRef.current = () => applyPointerMove(pt, mods);
       markDirty();
       return;
     }
-    applyPointerMove(pt);
+    applyPointerMove(pt, mods);
   };
 
-  const applyPointerMove = (pt: Point) => {
+  const applyPointerMove = (pt: Point, mods: { shift: boolean; alt: boolean } = { shift: false, alt: false }) => {
     const it = interactRef.current;
     if (!it) return;
     fastRenderRef.current = true;
@@ -1274,13 +1294,45 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const el: CanvasElement = it.element;
       if (it.connector) {
         const endSnap = it.findAnchor(w, 22 / camRef.current.zoom);
-        el.x2 = endSnap?.x ?? wx;
-        el.y2 = endSnap?.y ?? wy;
-        el.endBind = endSnap?.bind;
-        snapAnchorRef.current = endSnap;
+        if (endSnap) {
+          el.x2 = endSnap.x;
+          el.y2 = endSnap.y;
+          el.endBind = endSnap.bind;
+          snapAnchorRef.current = endSnap;
+        } else if (mods.shift) {
+          const dx = wx - el.x;
+          const dy = wy - el.y;
+          const len = Math.hypot(dx, dy);
+          const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          el.x2 = Math.round(el.x + Math.cos(angle) * len);
+          el.y2 = Math.round(el.y + Math.sin(angle) * len);
+          el.endBind = undefined;
+          snapAnchorRef.current = null;
+        } else {
+          el.x2 = wx;
+          el.y2 = wy;
+          el.endBind = undefined;
+          snapAnchorRef.current = null;
+        }
       } else {
-        el.w = snapVal(w.x - it.sw.x, snap);
-        el.h = snapVal(w.y - it.sw.y, snap);
+        let dw = snapVal(w.x - it.sw.x, snap);
+        let dh = snapVal(w.y - it.sw.y, snap);
+        if (mods.shift) {
+          const side = Math.max(Math.abs(dw), Math.abs(dh));
+          dw = (dw < 0 ? -1 : 1) * side;
+          dh = (dh < 0 ? -1 : 1) * side;
+        }
+        if (mods.alt) {
+          el.x = it.sw.x - dw;
+          el.y = it.sw.y - dh;
+          el.w = dw * 2;
+          el.h = dh * 2;
+        } else {
+          el.x = it.sw.x;
+          el.y = it.sw.y;
+          el.w = dw;
+          el.h = dh;
+        }
       }
       markDirty();
     } else if (it.type === 'resize') {
@@ -1316,6 +1368,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           if (h.includes('s')) nh = Math.max(24, wy - o.y);
           if (h.includes('w')) { const right = o.x + o.w; nx = Math.min(right - 24, wx); nw = right - nx; }
           if (h.includes('n')) { const bot = o.y + o.h; ny = Math.min(bot - 24, wy); nh = bot - ny; }
+          if (mods.shift && h.length === 2 && o.w > 0 && o.h > 0) {
+            const ratio = o.w / o.h;
+            if (Math.abs(nw - o.w) >= Math.abs(nh - o.h)) {
+              nh = Math.max(24, Math.round(nw / ratio));
+              if (h.includes('n')) ny = o.y + o.h - nh;
+            } else {
+              nw = Math.max(24, Math.round(nh * ratio));
+              if (h.includes('w')) nx = o.x + o.w - nw;
+            }
+          }
           el.x = nx; el.y = ny; el.w = nw; el.h = nh;
           applyAutoLayout(elsRef.current);
         }
@@ -1583,12 +1645,51 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         onPointerCancel={onInterruptedPointer}
         onLostPointerCapture={onInterruptedPointer}
         onDragOver={(e) => {
-          if (e.dataTransfer.types.includes('application/x-wireboard-wf')) {
+          if (
+            e.dataTransfer.types.includes('application/x-wireboard-wf') ||
+            e.dataTransfer.types.includes('application/x-wireboard-icon') ||
+            e.dataTransfer.types.includes('application/x-wireboard-shape')
+          ) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={async (e) => {
+          const iconId = e.dataTransfer.getData('application/x-wireboard-icon');
+          const shapeType = e.dataTransfer.getData('application/x-wireboard-shape');
+          if (iconId || shapeType) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const isIcon = Boolean(iconId);
+            const dw = isIcon ? 32 : shapeType === 'divider' ? 240 : shapeType === 'placeholder' ? 200 : 120;
+            const dh = isIcon ? 32 : shapeType === 'divider' ? 12 : shapeType === 'placeholder' ? 130 : 100;
+            const ex = snapVal(Math.round(w.x - dw / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - dh / 2), current.snapToGrid);
+            const element = makeEl(isIcon ? 'icon' : shapeType, {
+              x: ex,
+              y: ey,
+              w: dw,
+              h: dh,
+              stroke: current.style.stroke,
+              fill: isIcon || shapeType === 'divider' ? 'transparent' : current.style.fill,
+              strokeWidth: isIcon ? 2 : shapeType === 'divider' ? 1.5 : current.style.strokeWidth,
+              ...(isIcon ? { iconName: iconId } : {}),
+              ...(shapeType === 'placeholder' ? { text: 'Placeholder' } : {}),
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
           const defId = e.dataTransfer.getData('application/x-wireboard-wf');
           if (!defId) return;
           e.preventDefault();
@@ -1689,7 +1790,15 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         return (
           <textarea
             aria-label="Element text"
-            placeholder={isConnector ? 'Flow label (e.g. On tap, Valid)...' : isPin ? 'Spec note (optional)...' : undefined}
+            placeholder={
+              isConnector
+                ? 'Flow label (e.g. On tap, Valid)...'
+                : isPin
+                  ? 'Spec note (optional)...'
+                  : (LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '')
+                    ? 'Shape label...'
+                    : undefined
+            }
             autoFocus
             value={editText}
             onChange={(e) => setEditText(e.target.value)}
@@ -1705,7 +1814,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               fontFamily: editingElement?.fontFamily || activeFontFamily,
               fontSize: isSticky ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px` : isConnector || isPin ? '14px' : undefined,
               fontWeight: editingElement?.fontWeight === 'bold' ? 700 : undefined,
-              textAlign: isConnector ? 'center' : (editingElement?.textAlign || undefined),
+              fontStyle: editingElement?.fontStyle === 'italic' ? 'italic' : undefined,
+              textDecoration: editingElement?.textDecoration && editingElement.textDecoration !== 'none' ? editingElement.textDecoration : undefined,
+              lineHeight: editingElement?.lineHeight ? String(editingElement.lineHeight) : undefined,
+              textAlign: isConnector ? 'center' : (editingElement?.textAlign || ((LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '') ? 'center' : undefined)),
               width: wPx,
               height: hPx,
               backgroundColor: stickyBg,

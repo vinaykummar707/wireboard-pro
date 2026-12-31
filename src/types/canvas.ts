@@ -27,7 +27,11 @@ export type GridMode = 'dots' | 'lines' | 'cross' | 'none';
 export type ThemeMode = 'light' | 'dark';
 export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie' | 'sans' | 'mono';
 export type TextAlign = 'left' | 'center' | 'right';
+export type VerticalAlign = 'top' | 'middle' | 'bottom';
 export type FontWeight = 'normal' | 'bold';
+export type FontStyle = 'normal' | 'italic';
+export type TextDecoration = 'none' | 'underline' | 'line-through';
+export type CalloutTail = 'bl' | 'br' | 'tl' | 'tr';
 
 export interface ConnectorBind {
   id: string;
@@ -102,6 +106,7 @@ export interface CanvasElement {
   strokeWidth: number;
   strokeStyle?: StrokeStyle;
   arrowHead?: ArrowHead;
+  startArrowHead?: ArrowHead;
   connectorStyle?: ConnectorStyle;
   startBind?: ConnectorBind;
   endBind?: ConnectorBind;
@@ -112,7 +117,16 @@ export interface CanvasElement {
   fontFamily?: string;
   textColor?: string;
   fontWeight?: FontWeight;
+  fontStyle?: FontStyle;
+  textDecoration?: TextDecoration;
   textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
+  lineHeight?: number;
+  rotation?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  calloutTail?: CalloutTail;
+  iconName?: string;
   pinNumber?: number;
   text?: string;
   locked?: boolean;
@@ -175,11 +189,17 @@ export interface StyleState {
   strokeWidth: number;
   strokeStyle: StrokeStyle;
   arrowHead: ArrowHead;
+  startArrowHead?: ArrowHead;
   connectorStyle: ConnectorStyle;
   opacity: number;
   radius: number;
   fontSize: number;
   fontWeight?: FontWeight;
+  fontStyle?: FontStyle;
+  textDecoration?: TextDecoration;
   textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
+  lineHeight?: number;
+  calloutTail?: CalloutTail;
   textColor?: string;
 }
