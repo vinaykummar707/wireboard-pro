@@ -2,14 +2,15 @@ import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffe
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
-import { getAnchorPoint, getBounds, getConnectorMidpoint, hitTestElement, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
+import { createDefaultTableData, NOTE_PRESET_BY_ID, STAMP_PRESET_BY_ID, tableDataToText } from '../data/notes';
+import { getAnchorPoint, getBounds, getConnectorMidpoint, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
 import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
 import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
-import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
+import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point, type StickyVariant } from '../types/canvas';
 import { getContrastTextColor } from '../theme/tokens';
 
 export interface CanvasStageHandle {
@@ -175,7 +176,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const spacePanRef = useRef(false);
   const [spacePanning, setSpacePanning] = useState(false);
-  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null } | null>(null);
+  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null; tableCell?: { row: number; col: number } } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pointerTypeRef = useRef<string | null>(null);
   const pinchRef = useRef<any>(null);
@@ -910,24 +911,61 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     };
   }, [markDirty, onViewportChange]);
 
-  const startEdit = (el: CanvasElement, isNew = false, returnFocus: HTMLElement | null = canvasRef.current) => {
+  const startEdit = (
+    el: CanvasElement,
+    isNew = false,
+    returnFocus: HTMLElement | null = canvasRef.current,
+    tableCell?: { row: number; col: number },
+  ) => {
     if (el.locked) return;
-    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus };
-    setEditingId(el.id);
-    setEditText(el.text || '');
+    const cell = el.type === 'table' ? (tableCell ?? { row: 0, col: 0 }) : undefined;
+    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus, tableCell: cell };
+    setEditingId(cell ? `${el.id}:${cell.row}:${cell.col}` : el.id);
+    if (cell) {
+      const td = el.tableData?.rows?.length ? el.tableData : createDefaultTableData('basic');
+      setEditText(td.rows[cell.row]?.[cell.col] ?? '');
+    } else {
+      setEditText(el.text || '');
+    }
   };
 
-  const finishEdit = (commit: boolean, restoreFocus = false) => {
+  const finishEdit = (commit: boolean, restoreFocus = false, advanceTableCell?: 1 | -1) => {
     const session = textSessionRef.current;
     if (!session) return;
     textSessionRef.current = null;
     setEditingId(null);
-    if (restoreFocus) requestAnimationFrame(() => {
+    if (restoreFocus && !advanceTableCell) requestAnimationFrame(() => {
       (session.returnFocus?.isConnected ? session.returnFocus : canvasRef.current)?.focus();
     });
     const current = useBoardStore.getState();
     const keepNewSticky = !commit && session.isNew && (session.element.type === 'sticky' || session.element.type === 'pin');
     if ((!commit && !keepNewSticky) || session.pageId !== current.activePageId) return;
+
+    if (session.tableCell && session.element.type === 'table') {
+      const baseTd = session.element.tableData?.rows?.length ? session.element.tableData : createDefaultTableData('basic');
+      const rows = baseTd.rows.map((r) => [...r]);
+      const { row, col } = session.tableCell;
+      if (rows[row] && col < rows[row].length) rows[row][col] = editText;
+      const nextTd = { ...baseTd, rows };
+      const nextText = tableDataToText(nextTd);
+      const nextEls = current.elements.map((el) =>
+        el.id === session.element.id && !el.locked ? { ...el, tableData: nextTd, text: nextText } : el
+      );
+      current.setElements(nextEls, true);
+      if (advanceTableCell) {
+        const updatedEl = nextEls.find((el) => el.id === session.element.id);
+        const rowCount = rows.length;
+        const colCount = rows[0]?.length || 1;
+        const linear = row * colCount + col + advanceTableCell;
+        if (updatedEl && linear >= 0 && linear < rowCount * colCount) {
+          const nr = Math.floor(linear / colCount);
+          const nc = linear % colCount;
+          requestAnimationFrame(() => startEdit(updatedEl, false, session.returnFocus, { row: nr, col: nc }));
+        }
+      }
+      return;
+    }
+
     let nextH = session.element.h;
     if (session.element.type === 'text' || session.element.type === 'sticky') {
       const ctx = canvasRef.current?.getContext('2d');
@@ -1142,12 +1180,19 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       return;
     }
     if (store.tool === 'text' || store.tool === 'sticky') {
+      const isStickyTool = store.tool === 'sticky';
+      const stickyVariant = store.style.stickyVariant || 'classic';
+      const stickyFill = store.style.fill && store.style.fill !== 'transparent' ? store.style.fill : '#fef08a';
       const el = makeEl(store.tool, {
-        x: wx - (store.tool === 'sticky' ? 85 : 0),
-        y: wy - (store.tool === 'sticky' ? 75 : 0),
-        w: 170, h: store.tool === 'sticky' ? 150 : 40,
-        stroke: store.style.stroke, fill: store.tool === 'sticky' ? '#fef08a' : 'transparent',
-        fontSize: store.style.fontSize,
+        x: wx - (isStickyTool ? 92 : 0),
+        y: wy - (isStickyTool ? 82 : 0),
+        w: isStickyTool ? 184 : 170,
+        h: isStickyTool ? 164 : 40,
+        stroke: isStickyTool ? 'transparent' : store.style.stroke,
+        fill: isStickyTool ? stickyFill : 'transparent',
+        radius: isStickyTool ? (stickyVariant === 'taped' || stickyVariant === 'pinned' ? 4 : 10) : store.style.radius,
+        ...(isStickyTool ? { stickyVariant } : {}),
+        fontSize: isStickyTool ? Math.min(20, store.style.fontSize || 14) : store.style.fontSize,
         fontWeight: store.style.fontWeight,
         textAlign: store.style.textAlign,
         text: '',
@@ -1179,11 +1224,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const sx = startSnap ? startSnap.x : wx;
     const sy = startSnap ? startSnap.y : wy;
     const frameCount = store.tool === 'frame' ? store.elements.filter((x) => x.type === 'frame').length + 1 : 0;
+    const defaultTable = store.tool === 'table' ? createDefaultTableData('basic') : undefined;
     const el = makeEl(store.tool, {
       x: sx, y: sy, w: 0, h: 0, x2: sx, y2: sy, ...store.style,
       ...(startSnap ? { startBind: startSnap.bind } : {}),
       ...(store.tool === 'line' ? { arrowHead: 'none' } : {}),
       ...(store.tool === 'frame' ? { text: `Frame ${frameCount}`, fill: 'transparent' } : {}),
+      ...(store.tool === 'swimlane' ? { text: 'Lane 1\nLane 2', swimlaneOrientation: 'horizontal', fill: '#eff6ff', stroke: '#6366f1', strokeStyle: 'dashed', radius: 12 } : {}),
+      ...(store.tool === 'table' && defaultTable ? { tableData: defaultTable, text: tableDataToText(defaultTable), fill: '#ffffff', stroke: '#cbd5e1', radius: 8 } : {}),
     });
     elsRef.current = [...store.elements, el];
     markDirty();
@@ -1498,6 +1546,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       enforceFrameZOrder(next);
       current.setElements(next, true);
       current.setSelectedIds([ink.id]);
+      current.setTool('select');
       elsRef.current = useBoardStore.getState().elements;
       return;
     }
@@ -1519,11 +1568,19 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           if (element.w <= 0 || element.h <= 0) return;
           committed = cloneLayoutDraft(committed, new Set([element.id]));
           const drawnEl = committed.find((e) => e.id === element.id) ?? element;
-          if (drawnEl.type === 'frame') {
+          if (drawnEl.type === 'swimlane') {
+            drawnEl.w = Math.max(360, drawnEl.w);
+            drawnEl.h = Math.max(220, drawnEl.h);
+            enforceFrameZOrder(committed);
+          } else if (drawnEl.type === 'frame') {
             // Adopt loose elements enclosed by the newly drawn Frame and keep them in front of it
             adoptFrameChildren(committed, drawnEl.id);
             enforceFrameZOrder(committed);
           } else {
+            if (drawnEl.type === 'table') {
+              drawnEl.w = Math.max(260, drawnEl.w);
+              drawnEl.h = Math.max(120, drawnEl.h);
+            }
             const byId = new Map(committed.map((e) => [e.id, e]));
             const eb = getBounds(drawnEl);
             const ecx = eb.x + eb.w / 2;
@@ -1609,6 +1666,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         useBoardStore.getState().setSelectedIds(it.clonedSelectionIds);
       } else if (it.type === 'draw') {
         useBoardStore.getState().setSelectedIds([it.element.id]);
+        useBoardStore.getState().setTool('select');
       }
       elsRef.current = useBoardStore.getState().elements;
       if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
@@ -1627,8 +1685,18 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   };
 
   const editingElement = textSessionRef.current?.element;
+  const editingTableCell = textSessionRef.current?.tableCell;
   const editorAnchor = (() => {
     if (!editingElement) return null;
+    if (editingElement.type === 'table' && editingTableCell) {
+      const b = getBounds(editingElement);
+      const rows = editingElement.tableData?.rows?.length ? editingElement.tableData.rows : createDefaultTableData('basic').rows;
+      const rowCount = Math.max(1, rows.length);
+      const colCount = Math.max(1, rows[0]?.length || 1);
+      const cellW = b.w / colCount;
+      const cellH = b.h / rowCount;
+      return worldToScreen(b.x + editingTableCell.col * cellW, b.y + editingTableCell.row * cellH, camRef.current);
+    }
     if (editingElement.type === 'arrow' || editingElement.type === 'line') {
       const mid = getConnectorMidpoint(editingElement);
       const sp = worldToScreen(mid.x, mid.y, camRef.current);
@@ -1732,13 +1800,122 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           if (
             e.dataTransfer.types.includes('application/x-wireboard-wf') ||
             e.dataTransfer.types.includes('application/x-wireboard-icon') ||
-            e.dataTransfer.types.includes('application/x-wireboard-shape')
+            e.dataTransfer.types.includes('application/x-wireboard-shape') ||
+            e.dataTransfer.types.includes('application/x-wireboard-note') ||
+            e.dataTransfer.types.includes('application/x-wireboard-stamp') ||
+            e.dataTransfer.types.includes('application/x-wireboard-sticky-variant')
           ) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={async (e) => {
+          const stampId = e.dataTransfer.getData('application/x-wireboard-stamp');
+          if (stampId && STAMP_PRESET_BY_ID[stampId as keyof typeof STAMP_PRESET_BY_ID]) {
+            e.preventDefault();
+            const stPreset = STAMP_PRESET_BY_ID[stampId as keyof typeof STAMP_PRESET_BY_ID];
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - stPreset.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - stPreset.h / 2), current.snapToGrid);
+            const element = makeEl('stamp', {
+              x: ex,
+              y: ey,
+              w: stPreset.w,
+              h: stPreset.h,
+              fill: stPreset.fill,
+              stroke: stPreset.stroke,
+              textColor: stPreset.textColor,
+              stampKind: stPreset.id,
+              text: stPreset.label,
+              rotation: stPreset.rotation ?? 0,
+              fontSize: stPreset.shape === 'circle' ? 16 : 12,
+              fontWeight: 'bold',
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const stickyVar = e.dataTransfer.getData('application/x-wireboard-sticky-variant') as StickyVariant;
+          if (stickyVar) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - 92), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - 82), current.snapToGrid);
+            const fill = current.style.fill && current.style.fill !== 'transparent' ? current.style.fill : '#fef08a';
+            const element = makeEl('sticky', {
+              x: ex,
+              y: ey,
+              w: 184,
+              h: 164,
+              fill,
+              stroke: 'transparent',
+              stickyVariant: stickyVar,
+              radius: stickyVar === 'taped' || stickyVar === 'pinned' ? 4 : 10,
+              fontSize: 14,
+              text: 'Double-click to edit note',
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const notePresetId = e.dataTransfer.getData('application/x-wireboard-note');
+          if (notePresetId && NOTE_PRESET_BY_ID[notePresetId]) {
+            e.preventDefault();
+            const preset = NOTE_PRESET_BY_ID[notePresetId];
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - preset.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - preset.h / 2), current.snapToGrid);
+            const element = makeEl(preset.type, {
+              x: ex,
+              y: ey,
+              w: preset.w,
+              h: preset.h,
+              fill: preset.fill,
+              stroke: preset.stroke,
+              radius: preset.radius,
+              fontSize: preset.fontSize,
+              text: preset.text,
+              ...(preset.stickyVariant ? { stickyVariant: preset.stickyVariant } : {}),
+              ...(preset.linkUrl ? { linkUrl: preset.linkUrl } : {}),
+              ...(preset.codeLang ? { codeLang: preset.codeLang } : {}),
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
           const iconId = e.dataTransfer.getData('application/x-wireboard-icon');
           const shapeType = e.dataTransfer.getData('application/x-wireboard-shape');
           if (iconId || shapeType) {
@@ -1819,8 +1996,19 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }}
         onDoubleClick={(e) => {
           const w = screenToWorld(e.clientX, e.clientY, camRef.current);
-          const hit = [...elsRef.current].reverse().find((el) => hitTestElement(el, w.x, w.y, camRef.current.zoom));
-          if (hit && isEditableText(hit)) startEdit(hit);
+          const hit = topmostElementAt(elsRef.current, w, camRef.current.zoom, true);
+          if (!hit || !isEditableText(hit)) return;
+          if (hit.type === 'table') {
+            const b = getBounds(hit);
+            const rows = hit.tableData?.rows?.length ? hit.tableData.rows : createDefaultTableData('basic').rows;
+            const rowCount = Math.max(1, rows.length);
+            const colCount = Math.max(1, rows[0]?.length || 1);
+            const col = Math.max(0, Math.min(colCount - 1, Math.floor(((w.x - b.x) / Math.max(1, b.w)) * colCount)));
+            const row = Math.max(0, Math.min(rowCount - 1, Math.floor(((w.y - b.y) / Math.max(1, b.h)) * rowCount)));
+            startEdit(hit, false, canvasRef.current, { row, col });
+            return;
+          }
+          startEdit(hit);
         }}
         onWheel={(e) => {
           if (gestureBaseRef.current || e.ctrlKey || e.metaKey) return;
@@ -1853,42 +2041,83 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       </p>
       {editingId && editorAnchor && (() => {
         const isSticky = editingElement?.type === 'sticky';
+        const isTableCell = editingElement?.type === 'table' && Boolean(editingTableCell);
+        const isCodeBlock = editingElement?.type === 'code-block';
+        const isSwimlane = editingElement?.type === 'swimlane';
+        const isLinkCard = editingElement?.type === 'link-card';
         const isConnector = editingElement?.type === 'arrow' || editingElement?.type === 'line';
         const isPin = editingElement?.type === 'pin';
         const zoom = camRef.current.zoom;
-        const wPx = isSticky
-          ? Math.max(140, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 170) * zoom)))
-          : isConnector
-            ? 220
-            : editorWidth;
-        const hPx = isSticky
-          ? Math.max(120, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 150) * zoom)))
-          : undefined;
+        const tableRows = isTableCell
+          ? (editingElement?.tableData?.rows?.length ? editingElement.tableData.rows : createDefaultTableData('basic').rows)
+          : null;
+        const tableCellW = isTableCell && tableRows ? Math.max(96, Math.round(((editingElement?.w || 360) / Math.max(1, tableRows[0]?.length || 1)) * zoom)) : 0;
+        const tableCellH = isTableCell && tableRows ? Math.max(36, Math.round(((editingElement?.h || 180) / Math.max(1, tableRows.length)) * zoom)) : 0;
+        const wPx = isTableCell
+          ? Math.min(window.innerWidth - 16, tableCellW)
+          : isSticky
+            ? Math.max(140, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 170) * zoom)))
+            : isCodeBlock
+              ? Math.max(280, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 320) * zoom)))
+              : isConnector
+                ? 220
+                : editorWidth;
+        const hPx = isTableCell
+          ? Math.min(window.innerHeight - 16, tableCellH)
+          : isSticky
+            ? Math.max(120, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 150) * zoom)))
+            : isCodeBlock
+              ? Math.max(140, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 180) * zoom)))
+              : undefined;
         const stickyBg = isSticky
           ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a')
-          : undefined;
+          : isCodeBlock
+            ? '#0f172a'
+            : undefined;
         const stickyText = isSticky && stickyBg
           ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
               ? editingElement.textColor
               : getContrastTextColor(stickyBg, '#f8fafc', '#1e293b'))
-          : undefined;
+          : isCodeBlock
+            ? '#e2e8f0'
+            : undefined;
         return (
           <textarea
-            aria-label="Element text"
+            aria-label={isTableCell ? `Table cell row ${(editingTableCell?.row ?? 0) + 1} column ${(editingTableCell?.col ?? 0) + 1}` : 'Element text'}
             placeholder={
-              isConnector
-                ? 'Flow label (e.g. On tap, Valid)...'
-                : isPin
-                  ? 'Spec note (optional)...'
-                  : (LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '')
-                    ? 'Shape label...'
-                    : undefined
+              isTableCell
+                ? 'Cell text... (Tab for next)'
+                : isSwimlane
+                  ? 'One lane label per line (e.g. User\nSystem\nAdmin)...'
+                  : isLinkCard
+                    ? 'Card title\nShort summary...'
+                    : isCodeBlock
+                      ? 'Paste JSON, API payload, or validation snippet...'
+                      : isConnector
+                        ? 'Flow label (e.g. On tap, Valid)...'
+                        : isPin
+                          ? 'Spec note (optional)...'
+                          : (LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '')
+                            ? 'Shape label...'
+                            : undefined
             }
             autoFocus
             value={editText}
             onChange={(e) => setEditText(e.target.value)}
             onBlur={() => finishEdit(true)}
             onKeyDown={(e) => {
+              if (isTableCell && e.key === 'Tab') {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(true, false, e.shiftKey ? -1 : 1);
+                return;
+              }
+              if (isTableCell && e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(true, true);
+                return;
+              }
               if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -1896,8 +2125,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               }
             }}
             style={{
-              fontFamily: editingElement?.fontFamily || activeFontFamily,
-              fontSize: isSticky ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px` : isConnector || isPin ? '14px' : undefined,
+              fontFamily: isCodeBlock ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : (editingElement?.fontFamily || activeFontFamily),
+              fontSize: isTableCell
+                ? `${Math.max(11, Math.round(13 * zoom))}px`
+                : isCodeBlock
+                  ? '12px'
+                  : isSticky
+                    ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px`
+                    : isConnector || isPin
+                      ? '14px'
+                      : undefined,
               fontWeight: editingElement?.fontWeight === 'bold' ? 700 : undefined,
               fontStyle: editingElement?.fontStyle === 'italic' ? 'italic' : undefined,
               textDecoration: editingElement?.textDecoration && editingElement.textDecoration !== 'none' ? editingElement.textDecoration : undefined,
@@ -1910,10 +2147,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - wPx - 8)),
               top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - (hPx ?? 132) - 8)),
             }}
-            className={`fixed z-50 resize-none rounded-xl border-2 border-[#6965db] p-3 shadow-2xl outline-none ${
-              isSticky ? 'leading-snug font-medium' : `text-lg ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
+            className={`fixed z-50 resize-none border-2 border-[#6965db] shadow-2xl outline-none ${
+              isTableCell
+                ? `rounded-md px-2 py-1.5 leading-snug ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
+                : isSticky || isCodeBlock
+                  ? 'rounded-xl p-3 leading-snug font-medium'
+                  : `rounded-xl p-3 text-lg ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
             }`}
-            rows={isSticky ? undefined : isConnector ? 1 : isPin ? 2 : 4}
+            rows={isSticky || isTableCell || isCodeBlock ? undefined : isConnector ? 1 : isPin ? 2 : 4}
           />
         );
       })()}

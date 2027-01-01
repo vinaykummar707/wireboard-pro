@@ -16,6 +16,8 @@ export type ToolType =
   | 'sticky'
   | 'pin'
   | 'frame'
+  | 'swimlane'
+  | 'table'
   | 'image'
   | 'laser';
 
@@ -32,6 +34,15 @@ export type FontWeight = 'normal' | 'bold';
 export type FontStyle = 'normal' | 'italic';
 export type TextDecoration = 'none' | 'underline' | 'line-through';
 export type CalloutTail = 'bl' | 'br' | 'tl' | 'tr';
+export type StickyVariant = 'classic' | 'taped' | 'pinned' | 'lined' | 'minimal' | 'outline';
+export type StampKind = 'approved' | 'wip' | 'blocked' | 'review' | 'dot-vote' | 'thumbs-up' | 'question';
+export type SwimlaneOrientation = 'horizontal' | 'vertical';
+
+export interface TableData {
+  rows: string[][];
+  headerRow?: boolean;
+  headerCol?: boolean;
+}
 
 export interface ConnectorBind {
   id: string;
@@ -126,6 +137,12 @@ export interface CanvasElement {
   flipX?: boolean;
   flipY?: boolean;
   calloutTail?: CalloutTail;
+  stickyVariant?: StickyVariant;
+  stampKind?: StampKind;
+  swimlaneOrientation?: SwimlaneOrientation;
+  tableData?: TableData;
+  linkUrl?: string;
+  codeLang?: string;
   iconName?: string;
   pinNumber?: number;
   text?: string;
@@ -201,5 +218,6 @@ export interface StyleState {
   verticalAlign?: VerticalAlign;
   lineHeight?: number;
   calloutTail?: CalloutTail;
+  stickyVariant?: StickyVariant;
   textColor?: string;
 }

@@ -814,49 +814,987 @@ export function drawElement(
       }
     }
   } else if (el.type === 'sticky') {
-    c.shadowColor = 'rgba(15, 23, 42, 0.14)';
-    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
-    c.shadowOffsetY = 5;
-    const sr = el.radius !== undefined ? el.radius : 8;
-    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
-    c.fillStyle = fill !== 'transparent' ? fill : '#fef08a';
-    c.fill();
-    c.shadowColor = 'transparent';
-    if (!noStroke) {
-      c.setLineDash(dash);
-      c.strokeStyle = el.stroke ? stroke : 'rgba(15,23,42,0.18)';
-      c.lineWidth = el.strokeWidth || 1.5;
+    const variant = el.stickyVariant || 'classic';
+    const noteColor = fill !== 'transparent' ? fill : '#fef08a';
+    const sr = el.radius !== undefined ? el.radius : (variant === 'taped' || variant === 'pinned' ? 4 : 10);
+    const hasExplicitStroke = !noStroke && Boolean(el.stroke);
+    const surfaceBg = variant === 'minimal' ? (isDark ? '#232329' : '#ffffff') : noteColor;
+
+    // Soft realistic paper lift shadow
+    c.shadowColor = isDark ? 'rgba(0, 0, 0, 0.34)' : 'rgba(15, 23, 42, 0.13)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : (variant === 'outline' ? 4 : 14);
+    c.shadowOffsetY = variant === 'outline' ? 2 : 6;
+
+    if (variant === 'classic' && sr <= 14 && b.w >= 48 && b.h >= 48) {
+      // Paper peel with real cut bottom-right corner
+      const fold = Math.min(20, Math.round(Math.min(b.w, b.h) * 0.14));
+      const r0 = Math.min(sr, b.w / 2, b.h / 2);
+      c.beginPath();
+      c.moveTo(b.x + r0, b.y);
+      c.lineTo(b.x + b.w - r0, b.y);
+      c.quadraticCurveTo(b.x + b.w, b.y, b.x + b.w, b.y + r0);
+      c.lineTo(b.x + b.w, b.y + b.h - fold);
+      c.lineTo(b.x + b.w - fold, b.y + b.h);
+      c.lineTo(b.x + r0, b.y + b.h);
+      c.quadraticCurveTo(b.x, b.y + b.h, b.x, b.y + b.h - r0);
+      c.lineTo(b.x, b.y + r0);
+      c.quadraticCurveTo(b.x, b.y, b.x + r0, b.y);
+      c.closePath();
+      c.fillStyle = surfaceBg;
+      c.fill();
+      c.shadowColor = 'transparent';
+      // Subtle top paper sheen strip
+      c.save();
+      c.clip();
+      c.fillStyle = 'rgba(255,255,255,0.22)';
+      c.beginPath();
+      c.moveTo(b.x, b.y);
+      c.lineTo(b.x + b.w, b.y);
+      c.lineTo(b.x + b.w, b.y + 18);
+      c.lineTo(b.x, b.y + 18);
+      c.closePath();
+      c.fill();
+      c.restore();
+      // Subtle edge or explicit stroke
+      c.beginPath();
+      c.moveTo(b.x + r0, b.y);
+      c.lineTo(b.x + b.w - r0, b.y);
+      c.quadraticCurveTo(b.x + b.w, b.y, b.x + b.w, b.y + r0);
+      c.lineTo(b.x + b.w, b.y + b.h - fold);
+      c.lineTo(b.x + b.w - fold, b.y + b.h);
+      c.lineTo(b.x + r0, b.y + b.h);
+      c.quadraticCurveTo(b.x, b.y + b.h, b.x, b.y + b.h - r0);
+      c.lineTo(b.x, b.y + r0);
+      c.quadraticCurveTo(b.x, b.y, b.x + r0, b.y);
+      c.closePath();
+      c.setLineDash(hasExplicitStroke ? dash : []);
+      c.strokeStyle = hasExplicitStroke ? stroke : 'rgba(15,23,42,0.09)';
+      c.lineWidth = hasExplicitStroke ? (el.strokeWidth || 1.5) : 1;
       c.stroke();
       c.setLineDash([]);
-    }
-    if (sr <= 14) {
+      // Folded corner flap
       c.beginPath();
-      c.moveTo(b.x + b.w - 18, b.y + b.h);
-      c.lineTo(b.x + b.w, b.y + b.h - 18);
-      c.lineTo(b.x + b.w, b.y + b.h);
+      c.moveTo(b.x + b.w - fold, b.y + b.h);
+      c.lineTo(b.x + b.w - fold, b.y + b.h - fold);
+      c.lineTo(b.x + b.w, b.y + b.h - fold);
       c.closePath();
-      c.fillStyle = 'rgba(15,23,42,0.08)';
+      c.fillStyle = 'rgba(15,23,42,0.11)';
+      c.fill();
+      c.strokeStyle = 'rgba(15,23,42,0.08)';
+      c.lineWidth = 0.75;
+      c.stroke();
+    } else {
+      roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+      c.fillStyle = variant === 'outline' ? (isDark ? 'rgba(35,35,41,0.88)' : '#ffffff') : surfaceBg;
+      c.fill();
+      c.shadowColor = 'transparent';
+
+      // Variant decorative details clipped cleanly inside card
+      c.save();
+      roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+      c.clip();
+      if (variant === 'minimal') {
+        c.fillStyle = noteColor;
+        c.beginPath();
+        c.moveTo(b.x, b.y);
+        c.lineTo(b.x + b.w, b.y);
+        c.lineTo(b.x + b.w, b.y + 7);
+        c.lineTo(b.x, b.y + 7);
+        c.closePath();
+        c.fill();
+      } else if (variant === 'outline') {
+        c.fillStyle = noteColor;
+        c.beginPath();
+        c.moveTo(b.x, b.y);
+        c.lineTo(b.x + 6, b.y);
+        c.lineTo(b.x + 6, b.y + b.h);
+        c.lineTo(b.x, b.y + b.h);
+        c.closePath();
+        c.fill();
+      } else if (variant === 'lined') {
+        // Subtle header tint + horizontal ruled lines
+        c.fillStyle = 'rgba(15,23,42,0.06)';
+        c.beginPath();
+        c.moveTo(b.x, b.y);
+        c.lineTo(b.x + b.w, b.y);
+        c.lineTo(b.x + b.w, b.y + 24);
+        c.lineTo(b.x, b.y + 24);
+        c.closePath();
+        c.fill();
+        const lineGap = Math.max(18, Math.round((el.fontSize || 14) * (el.lineHeight || 1.45)));
+        c.strokeStyle = 'rgba(15,23,42,0.12)';
+        c.lineWidth = 1;
+        c.beginPath();
+        for (let ly = b.y + 24 + lineGap; ly < b.y + b.h - 8; ly += lineGap) {
+          c.moveTo(b.x + 12, ly);
+          c.lineTo(b.x + b.w - 12, ly);
+        }
+        c.stroke();
+      }
+      c.restore();
+
+      // Border
+      roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+      if (variant === 'outline') {
+        c.setLineDash(hasExplicitStroke ? dash : [5, 4]);
+        c.strokeStyle = hasExplicitStroke ? stroke : (isDark ? '#4c4c5d' : '#94a3b8');
+        c.lineWidth = hasExplicitStroke ? (el.strokeWidth || 1.5) : 1.4;
+        strokeWithSketch(c);
+        c.setLineDash([]);
+      } else if (hasExplicitStroke || variant === 'minimal') {
+        c.setLineDash(hasExplicitStroke ? dash : []);
+        c.strokeStyle = hasExplicitStroke ? stroke : (isDark ? 'rgba(255,255,255,0.12)' : 'rgba(15,23,42,0.12)');
+        c.lineWidth = hasExplicitStroke ? (el.strokeWidth || 1.5) : 1;
+        c.stroke();
+        c.setLineDash([]);
+      } else {
+        c.strokeStyle = 'rgba(15,23,42,0.08)';
+        c.lineWidth = 1;
+        c.stroke();
+      }
+    }
+
+    // Washi tape strip across top center
+    if (variant === 'taped') {
+      const tw = Math.min(68, Math.max(36, b.w * 0.38));
+      const th = 16;
+      c.save();
+      c.translate(b.x + b.w / 2, b.y + 1);
+      c.rotate(-0.045);
+      roundRectPath(c, -tw / 2, -th / 2, tw, th, 2);
+      c.fillStyle = isDark ? 'rgba(255,255,255,0.28)' : 'rgba(255,255,255,0.68)';
+      c.fill();
+      c.strokeStyle = isDark ? 'rgba(255,255,255,0.2)' : 'rgba(15,23,42,0.12)';
+      c.lineWidth = 0.85;
+      c.stroke();
+      c.restore();
+    }
+
+    // Pushpin at top center
+    if (variant === 'pinned') {
+      const px = b.x + b.w / 2;
+      const py = b.y + 11;
+      // Pin drop shadow
+      c.beginPath();
+      c.ellipse(px + 2, py + 5, 7, 3.5, 0, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(15,23,42,0.22)';
+      c.fill();
+      // Pin head
+      c.beginPath();
+      c.arc(px, py, 7, 0, Math.PI * 2);
+      c.fillStyle = '#e11d48';
+      c.fill();
+      c.strokeStyle = 'rgba(255,255,255,0.75)';
+      c.lineWidth = 1.25;
+      c.stroke();
+      // Glossy dot
+      c.beginPath();
+      c.arc(px - 2.2, py - 2.2, 2.1, 0, Math.PI * 2);
+      c.fillStyle = 'rgba(255,255,255,0.75)';
       c.fill();
     }
+
     if (editingId !== el.id) {
       const sf = el.fontSize || 14;
       const ss = el.fontStyle === 'italic' ? 'italic ' : '';
       const swWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '500';
       const sa = el.textAlign || 'left';
-      const sMaxW = Math.max(40, b.w - 28);
-      const sx = sa === 'center' ? b.x + 14 + sMaxW / 2 : sa === 'right' ? b.x + 14 + sMaxW : b.x + 14;
-      const resolvedStickyBg = fill !== 'transparent' ? fill : '#fef08a';
+      const padL = variant === 'outline' ? 18 : 16;
+      const padR = 16;
+      const padT = variant === 'pinned' ? 28 : variant === 'lined' ? 30 : variant === 'minimal' ? 18 : 16;
+      const padB = 16;
+      const sMaxW = Math.max(40, b.w - padL - padR);
+      const sx = sa === 'center' ? b.x + padL + sMaxW / 2 : sa === 'right' ? b.x + padL + sMaxW : b.x + padL;
+      const textBg = variant === 'minimal' || variant === 'outline'
+        ? (isDark ? '#232329' : '#ffffff')
+        : noteColor;
       c.fillStyle = el.textColor && el.textColor !== 'transparent'
         ? el.textColor
-        : getContrastTextColor(resolvedStickyBg, '#f8fafc', '#1e293b');
+        : getContrastTextColor(textBg, '#f8fafc', '#1e293b');
       c.font = `${ss}${swWeight} ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, el.text || 'Sticky note', sx, b.y + 14, sMaxW, sf * (el.lineHeight || 1.35), sa, {
+      drawWrappedText(c, el.text || 'Sticky note', sx, b.y + padT, sMaxW, sf * (el.lineHeight || 1.38), sa, {
         decoration: el.textDecoration,
         fontSize: sf,
-        boxH: Math.max(20, b.h - 28),
+        boxH: Math.max(20, b.h - padT - padB),
         vAlign: el.verticalAlign || 'top',
       });
     }
+  } else if (el.type === 'note-checklist') {
+    const noteBg = fill !== 'transparent' ? fill : '#fef9c3';
+    const sr = el.radius !== undefined ? el.radius : 12;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.32)' : 'rgba(15,23,42,0.12)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
+    c.shadowOffsetY = 5;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = noteBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = !noStroke && el.stroke ? stroke : 'rgba(15,23,42,0.12)';
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const baseTextColor = el.textColor && el.textColor !== 'transparent'
+        ? el.textColor
+        : getContrastTextColor(noteBg, '#f8fafc', '#1e293b');
+      const lines = (el.text || 'Checklist\n[x] Define flow\n[ ] Review copy\n[ ] Share link').split('\n');
+      const title = lines[0] || 'Checklist';
+      const items = lines.slice(1).filter((l) => l.trim().length > 0);
+      const sf = el.fontSize || 13;
+      c.fillStyle = baseTextColor;
+      c.font = `700 ${sf + 1}px ${ACTIVE_FONT}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'top';
+      c.fillText(title, b.x + 14, b.y + 13, Math.max(40, b.w - 28));
+      // Divider under header
+      c.beginPath();
+      c.moveTo(b.x + 14, b.y + 13 + sf + 9);
+      c.lineTo(b.x + b.w - 14, b.y + 13 + sf + 9);
+      c.strokeStyle = 'rgba(15,23,42,0.14)';
+      c.lineWidth = 1;
+      c.stroke();
+
+      let curY = b.y + 13 + sf + 17;
+      const rowH = Math.max(22, Math.round(sf * 1.65));
+      for (const raw of items) {
+        if (curY + rowH * 0.7 > b.y + b.h - 8) break;
+        const checked = /^\[[xX✓✔]\]\s*/.test(raw.trim());
+        const label = raw.trim().replace(/^\[[ xX✓✔]?\]\s*/, '');
+        const boxSz = 13;
+        const bx = b.x + 14;
+        const by = curY + 1;
+        roundRectPath(c, bx, by, boxSz, boxSz, 3.5);
+        if (checked) {
+          c.fillStyle = '#4f46e5';
+          c.fill();
+          c.strokeStyle = '#ffffff';
+          c.lineWidth = 1.8;
+          c.beginPath();
+          c.moveTo(bx + 3, by + 6.5);
+          c.lineTo(bx + 5.6, by + 9.4);
+          c.lineTo(bx + 10.2, by + 3.8);
+          c.stroke();
+        } else {
+          c.fillStyle = 'rgba(255,255,255,0.65)';
+          c.fill();
+          c.strokeStyle = 'rgba(15,23,42,0.35)';
+          c.lineWidth = 1.25;
+          c.stroke();
+        }
+        c.fillStyle = baseTextColor;
+        c.globalAlpha = checked ? (el.opacity ?? 1) * 0.55 : (el.opacity ?? 1);
+        c.font = `500 ${sf}px ${ACTIVE_FONT}`;
+        c.textAlign = 'left';
+        c.textBaseline = 'top';
+        c.fillText(label, bx + boxSz + 8, curY, Math.max(24, b.w - 46));
+        if (checked && label) {
+          const lw = Math.min(c.measureText(label).width, Math.max(24, b.w - 46));
+          c.beginPath();
+          c.moveTo(bx + boxSz + 8, curY + sf * 0.55);
+          c.lineTo(bx + boxSz + 8 + lw, curY + sf * 0.55);
+          c.strokeStyle = baseTextColor;
+          c.lineWidth = 1;
+          c.stroke();
+        }
+        c.globalAlpha = el.opacity ?? 1;
+        curY += rowH;
+      }
+    }
+  } else if (el.type === 'note-card') {
+    // Classic Ruled Index Card
+    const cardBg = fill !== 'transparent' ? fill : (isDark ? '#232329' : '#fffdf7');
+    const sr = el.radius !== undefined ? el.radius : 8;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.32)' : 'rgba(15,23,42,0.11)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
+    c.shadowOffsetY = 5;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = cardBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+    // Classic pink/red header rule + faint blue body rules
+    const headY = b.y + 36;
+    c.strokeStyle = isDark ? 'rgba(244,63,94,0.55)' : 'rgba(244,63,94,0.45)';
+    c.lineWidth = 1.5;
+    c.beginPath();
+    c.moveTo(b.x, headY);
+    c.lineTo(b.x + b.w, headY);
+    c.stroke();
+    c.strokeStyle = isDark ? 'rgba(148,163,184,0.16)' : 'rgba(59,130,246,0.18)';
+    c.lineWidth = 1;
+    c.beginPath();
+    for (let ly = headY + 22; ly < b.y + b.h - 6; ly += 22) {
+      c.moveTo(b.x, ly);
+      c.lineTo(b.x + b.w, ly);
+    }
+    c.stroke();
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#3a3a48' : 'rgba(15,23,42,0.14)');
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const textCol = el.textColor && el.textColor !== 'transparent'
+        ? el.textColor
+        : getContrastTextColor(cardBg, '#f8fafc', '#1e293b');
+      const parts = (el.text || 'Index Card\nCapture user stories, ideas, or edge cases here.').split('\n');
+      const sf = el.fontSize || 13;
+      c.fillStyle = textCol;
+      c.font = `700 ${sf + 1}px ${ACTIVE_FONT}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(parts[0] || 'Index Card', b.x + 14, b.y + 18, Math.max(40, b.w - 28));
+      c.font = `500 ${sf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, parts.slice(1).join('\n'), b.x + 14, b.y + 42, Math.max(40, b.w - 28), 22, 'left');
+    }
+  } else if (el.type === 'note-todo') {
+    // Kanban / Task Card
+    const accent = fill !== 'transparent' ? fill : '#6366f1';
+    const cardBg = isDark ? '#232329' : '#ffffff';
+    const sr = el.radius !== undefined ? el.radius : 12;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(15,23,42,0.1)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
+    c.shadowOffsetY = 4;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = cardBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+    c.fillStyle = accent;
+    c.beginPath();
+    c.moveTo(b.x, b.y);
+    c.lineTo(b.x + 5, b.y);
+    c.lineTo(b.x + 5, b.y + b.h);
+    c.lineTo(b.x, b.y + b.h);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#34343f' : '#e2e8f0');
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.25;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const lines = (el.text || 'IN PROGRESS\nRedesign onboarding flow\nOwner: UX · P1').split('\n');
+      const badge = (lines[0] || 'TODO').trim();
+      const title = lines[1] || 'Task title';
+      const meta = lines.slice(2).join(' · ');
+      const sf = el.fontSize || 13;
+
+      // Status pill
+      c.font = `700 10px "Inter", system-ui, sans-serif`;
+      const pillW = Math.min(b.w - 32, Math.max(46, c.measureText(badge.toUpperCase()).width + 14));
+      roundRectPath(c, b.x + 16, b.y + 12, pillW, 18, 9);
+      c.fillStyle = accent;
+      c.globalAlpha = (el.opacity ?? 1) * 0.16;
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+      c.fillStyle = accent;
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(badge.toUpperCase(), b.x + 23, b.y + 21, pillW - 12);
+
+      // Title
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
+      c.font = `700 ${sf + 1}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, title, b.x + 16, b.y + 38, Math.max(40, b.w - 30), (sf + 1) * 1.32, 'left');
+
+      // Footer meta
+      if (meta) {
+        c.fillStyle = isDark ? '#94a3b8' : '#64748b';
+        c.font = `500 11px ${ACTIVE_FONT}`;
+        c.textAlign = 'left';
+        c.textBaseline = 'bottom';
+        c.fillText(meta, b.x + 16, b.y + b.h - 11, Math.max(40, b.w - 30));
+      }
+    }
+  } else if (el.type === 'note-feedback') {
+    // Reviewer Comment Card
+    const accent = fill !== 'transparent' ? fill : '#3b82f6';
+    const cardBg = isDark ? '#232329' : '#ffffff';
+    const sr = el.radius !== undefined ? el.radius : 14;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(15,23,42,0.12)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 14;
+    c.shadowOffsetY = 5;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = cardBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#3a3a48' : '#dbeafe');
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.5;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const lines = (el.text || 'Design Review\nCan we simplify this step to 2 fields?').split('\n');
+      const author = (lines[0] || 'Reviewer').trim();
+      const body = lines.slice(1).join('\n') || 'Add feedback comment…';
+      const initials = author.split(/\s+/).map((w) => w[0] || '').join('').slice(0, 2).toUpperCase() || 'DR';
+      const sf = el.fontSize || 13;
+
+      // Avatar badge
+      c.beginPath();
+      c.arc(b.x + 24, b.y + 24, 11, 0, Math.PI * 2);
+      c.fillStyle = accent;
+      c.fill();
+      c.fillStyle = getContrastTextColor(accent, '#ffffff', '#0f172a');
+      c.font = `700 10px "Inter", system-ui, sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText(initials, b.x + 24, b.y + 24.5);
+
+      // Author name
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#e2e8f0' : '#0f172a');
+      c.font = `700 ${sf}px ${ACTIVE_FONT}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(author, b.x + 42, b.y + 24, Math.max(40, b.w - 56));
+
+      // Comment body
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#cbd5e1' : '#334155');
+      c.font = `500 ${sf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, body, b.x + 14, b.y + 44, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left');
+    }
+  } else if (el.type === 'note-decision') {
+    // Decision / Assumption Callout Banner
+    const accent = fill !== 'transparent' ? fill : '#10b981';
+    const cardBg = isDark ? 'rgba(16,185,129,0.12)' : '#ecfdf5';
+    const sr = el.radius !== undefined ? el.radius : 10;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = fill !== 'transparent' ? fill : cardBg;
+    c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.16 : (el.opacity ?? 1);
+    c.fill();
+    c.globalAlpha = el.opacity ?? 1;
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+    c.fillStyle = accent;
+    c.beginPath();
+    c.moveTo(b.x, b.y);
+    c.lineTo(b.x + 5, b.y);
+    c.lineTo(b.x + 5, b.y + b.h);
+    c.lineTo(b.x, b.y + b.h);
+    c.closePath();
+    c.fill();
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.strokeStyle = !noStroke && el.stroke ? stroke : accent;
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.25;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const lines = (el.text || 'DECISION\nUse single-column checkout to reduce drop-off.').split('\n');
+      const heading = lines[0] || 'DECISION';
+      const body = lines.slice(1).join('\n');
+      const sf = el.fontSize || 13;
+
+      c.beginPath();
+      c.arc(b.x + 22, b.y + 22, 9, 0, Math.PI * 2);
+      c.fillStyle = accent;
+      c.fill();
+      c.fillStyle = getContrastTextColor(accent, '#ffffff', '#0f172a');
+      c.font = `700 11px "Inter", system-ui, sans-serif`;
+      c.textAlign = 'center';
+      c.textBaseline = 'middle';
+      c.fillText('★', b.x + 22, b.y + 22.5);
+
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f8fafc' : '#0f172a');
+      c.font = `700 ${sf}px ${ACTIVE_FONT}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'middle';
+      c.fillText(heading, b.x + 38, b.y + 22, Math.max(40, b.w - 50));
+
+      if (body) {
+        c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#cbd5e1' : '#334155');
+        c.font = `500 ${sf}px ${ACTIVE_FONT}`;
+        drawWrappedText(c, body, b.x + 16, b.y + 39, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left');
+      }
+    }
+  } else if (el.type === 'note-quote') {
+    // User Research Quote / Insight Card
+    const noteBg = fill !== 'transparent' ? fill : '#f3e8ff';
+    const sr = el.radius !== undefined ? el.radius : 14;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.32)' : 'rgba(15,23,42,0.1)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
+    c.shadowOffsetY = 5;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = noteBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = !noStroke && el.stroke ? stroke : 'rgba(15,23,42,0.1)';
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const textCol = el.textColor && el.textColor !== 'transparent'
+        ? el.textColor
+        : getContrastTextColor(noteBg, '#f8fafc', '#1e293b');
+      const lines = (el.text || 'I expected to see my saved items right on the home screen.\n— User Interview #4').split('\n');
+      const hasAttr = lines.length > 1 && lines[lines.length - 1].trim().startsWith('—');
+      const attr = hasAttr ? lines[lines.length - 1].trim() : '';
+      const quote = (hasAttr ? lines.slice(0, -1) : lines).join('\n');
+      const sf = el.fontSize || 14;
+
+      // Oversized decorative quote mark
+      c.fillStyle = textCol;
+      c.globalAlpha = (el.opacity ?? 1) * 0.22;
+      c.font = `700 42px Georgia, serif`;
+      c.textAlign = 'left';
+      c.textBaseline = 'top';
+      c.fillText('“', b.x + 12, b.y + 4);
+      c.globalAlpha = el.opacity ?? 1;
+
+      c.fillStyle = textCol;
+      c.font = `italic 500 ${sf}px ${ACTIVE_FONT}`;
+      drawWrappedText(c, quote, b.x + 18, b.y + 30, Math.max(40, b.w - 36), sf * (el.lineHeight || 1.4), 'left');
+
+      if (attr) {
+        c.fillStyle = textCol;
+        c.globalAlpha = (el.opacity ?? 1) * 0.72;
+        c.font = `700 11.5px ${ACTIVE_FONT}`;
+        c.textAlign = 'left';
+        c.textBaseline = 'bottom';
+        c.fillText(attr, b.x + 18, b.y + b.h - 12, Math.max(40, b.w - 36));
+        c.globalAlpha = el.opacity ?? 1;
+      }
+    }
+  } else if (el.type === 'link-card') {
+    const accent = fill !== 'transparent' ? fill : '#4f46e5';
+    const cardBg = isDark ? '#232329' : '#ffffff';
+    const sr = el.radius !== undefined ? el.radius : 12;
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.34)' : 'rgba(15,23,42,0.1)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
+    c.shadowOffsetY = 4;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = cardBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#34343f' : '#e2e8f0');
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.25;
+    c.stroke();
+
+    // Left icon tile
+    const tileSz = Math.min(44, Math.max(30, b.h - 28));
+    const tx = b.x + 14;
+    const ty = b.y + (b.h - tileSz) / 2;
+    roundRectPath(c, tx, ty, tileSz, tileSz, 9);
+    c.fillStyle = accent;
+    c.globalAlpha = (el.opacity ?? 1) * 0.14;
+    c.fill();
+    c.globalAlpha = el.opacity ?? 1;
+    // Crisp chain/link glyph
+    c.strokeStyle = accent;
+    c.lineWidth = 2;
+    c.lineCap = 'round';
+    const lcx = tx + tileSz / 2;
+    const lcy = ty + tileSz / 2;
+    c.beginPath();
+    c.arc(lcx - 3.5, lcy + 2.5, 4.5, Math.PI * 0.35, Math.PI * 1.45);
+    c.stroke();
+    c.beginPath();
+    c.arc(lcx + 3.5, lcy - 2.5, 4.5, -Math.PI * 0.65, Math.PI * 0.45);
+    c.stroke();
+    c.beginPath();
+    c.moveTo(lcx - 2.5, lcy + 1.5);
+    c.lineTo(lcx + 2.5, lcy - 1.5);
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const lines = (el.text || 'Spec Document\nReference link & notes').split('\n');
+      const title = lines[0] || 'Spec Link';
+      const desc = lines.slice(1).join(' ');
+      const rawUrl = (el.linkUrl || '').trim();
+      let domain = rawUrl;
+      try {
+        if (rawUrl) domain = new URL(rawUrl).hostname.replace(/^www\./, '');
+      } catch {
+        domain = rawUrl.replace(/^https?:\/\//i, '').split('/')[0] || 'example.com';
+      }
+      const textX = tx + tileSz + 12;
+      const maxW = Math.max(48, b.w - (tileSz + 40));
+      const sf = el.fontSize || 13;
+
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
+      c.font = `700 ${sf}px ${ACTIVE_FONT}`;
+      c.textAlign = 'left';
+      c.textBaseline = 'top';
+      c.fillText(title, textX, b.y + 14, maxW - 18);
+
+      // External arrow badge top-right
+      c.fillStyle = accent;
+      c.font = `700 12px "Inter", system-ui, sans-serif`;
+      c.textAlign = 'right';
+      c.fillText('↗', b.x + b.w - 13, b.y + 13);
+
+      // Domain badge pill
+      if (domain) {
+        c.font = `600 10px "JetBrains Mono", ui-monospace, monospace`;
+        const dw = Math.min(maxW, c.measureText(domain).width + 12);
+        roundRectPath(c, textX, b.y + 14 + sf + 6, dw, 18, 6);
+        c.fillStyle = isDark ? 'rgba(148,163,184,0.14)' : '#f1f5f9';
+        c.fill();
+        c.fillStyle = accent;
+        c.textAlign = 'left';
+        c.textBaseline = 'middle';
+        c.fillText(domain, textX + 6, b.y + 14 + sf + 15, dw - 10);
+      }
+
+      if (desc && b.h >= 78) {
+        c.fillStyle = isDark ? '#94a3b8' : '#64748b';
+        c.font = `500 11.5px ${ACTIVE_FONT}`;
+        c.textAlign = 'left';
+        c.textBaseline = 'top';
+        c.fillText(desc, textX, b.y + 14 + sf + 29, maxW);
+      }
+    }
+  } else if (el.type === 'code-block') {
+    const bgCol = fill !== 'transparent' ? fill : '#0f172a';
+    const sr = el.radius !== undefined ? el.radius : 12;
+    const isLightCode = getContrastTextColor(bgCol, '#f8fafc', '#0f172a') === '#0f172a';
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.4)' : 'rgba(15,23,42,0.16)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 14;
+    c.shadowOffsetY = 5;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = bgCol;
+    c.fill();
+    c.shadowColor = 'transparent';
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+    // Header bar
+    const headH = 28;
+    c.fillStyle = isLightCode ? 'rgba(15,23,42,0.06)' : 'rgba(255,255,255,0.06)';
+    c.beginPath();
+    c.moveTo(b.x, b.y);
+    c.lineTo(b.x + b.w, b.y);
+    c.lineTo(b.x + b.w, b.y + headH);
+    c.lineTo(b.x, b.y + headH);
+    c.closePath();
+    c.fill();
+    // Window dots
+    ['#f87171', '#fbbf24', '#34d399'].forEach((col, i) => {
+      c.beginPath();
+      c.arc(b.x + 14 + i * 12, b.y + 14, 3.5, 0, Math.PI * 2);
+      c.fillStyle = col;
+      c.fill();
+    });
+    // Language pill
+    const lang = (el.codeLang || 'JSON').toUpperCase();
+    c.font = `700 9.5px "JetBrains Mono", ui-monospace, monospace`;
+    c.fillStyle = isLightCode ? '#475569' : '#94a3b8';
+    c.textAlign = 'right';
+    c.textBaseline = 'middle';
+    c.fillText(lang, b.x + b.w - 12, b.y + 14);
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.strokeStyle = !noStroke && el.stroke ? stroke : (isLightCode ? 'rgba(15,23,42,0.14)' : 'rgba(255,255,255,0.12)');
+    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1;
+    c.stroke();
+
+    if (editingId !== el.id) {
+      const codeLines = (el.text || '{\n  "ok": true\n}').split('\n');
+      const sf = Math.max(10, Math.min(20, el.fontSize || 12));
+      const lh = Math.round(sf * 1.48);
+      const codeColor = el.textColor && el.textColor !== 'transparent'
+        ? el.textColor
+        : (isLightCode ? '#0f172a' : '#e2e8f0');
+      const gutterColor = isLightCode ? 'rgba(15,23,42,0.35)' : 'rgba(148,163,184,0.45)';
+      c.save();
+      roundRectPath(c, b.x + 2, b.y + 28, b.w - 4, Math.max(10, b.h - 30), 0);
+      c.clip();
+      codeLines.forEach((ln, idx) => {
+        const ly = b.y + 36 + idx * lh;
+        if (ly > b.y + b.h - 8) return;
+        c.font = `500 ${sf}px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace`;
+        c.fillStyle = gutterColor;
+        c.textAlign = 'right';
+        c.textBaseline = 'top';
+        c.fillText(String(idx + 1), b.x + 26, ly);
+        c.fillStyle = codeColor;
+        c.textAlign = 'left';
+        c.fillText(ln, b.x + 34, ly, Math.max(20, b.w - 44));
+      });
+      c.restore();
+    }
+  } else if (el.type === 'stamp') {
+    const kind = el.stampKind || 'approved';
+    const isCircle = kind === 'dot-vote' || kind === 'thumbs-up' || kind === 'question';
+    const accent = fill !== 'transparent' ? fill : '#10b981';
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(15,23,42,0.16)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 10;
+    c.shadowOffsetY = 3;
+    if (isCircle) {
+      const cx = b.x + b.w / 2;
+      const cy = b.y + b.h / 2;
+      const rad = Math.min(b.w, b.h) / 2;
+      c.beginPath();
+      c.arc(cx, cy, rad, 0, Math.PI * 2);
+      c.fillStyle = accent;
+      c.fill();
+      c.shadowColor = 'transparent';
+      c.strokeStyle = '#ffffff';
+      c.lineWidth = 2.5;
+      c.stroke();
+      if (editingId !== el.id) {
+        const label = el.text || (kind === 'dot-vote' ? '+1' : kind === 'thumbs-up' ? '👍' : '?');
+        const fs = Math.max(12, Math.round(rad * (kind === 'thumbs-up' ? 0.92 : 0.82)));
+        c.fillStyle = el.textColor && el.textColor !== 'transparent'
+          ? el.textColor
+          : getContrastTextColor(accent, '#ffffff', '#0f172a');
+        c.font = `800 ${fs}px "Inter", system-ui, sans-serif`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(label, cx, cy + 0.5);
+      }
+    } else {
+      const pillR = Math.min(b.h / 2, el.radius !== undefined ? el.radius : b.h / 2);
+      roundRectPath(c, b.x, b.y, b.w, b.h, pillR);
+      c.fillStyle = accent;
+      c.fill();
+      c.shadowColor = 'transparent';
+      c.strokeStyle = !noStroke && el.stroke ? stroke : 'rgba(255,255,255,0.45)';
+      c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.5;
+      c.stroke();
+      if (editingId !== el.id) {
+        const prefix = kind === 'approved' ? '✓ ' : kind === 'wip' ? '⚙ ' : kind === 'blocked' ? '✕ ' : '● ';
+        const raw = (el.text || kind.toUpperCase()).trim();
+        const label = /^[✓⚙✕●]/.test(raw) ? raw : prefix + raw;
+        const sf = Math.max(10, Math.min(20, el.fontSize || 12));
+        c.fillStyle = el.textColor && el.textColor !== 'transparent'
+          ? el.textColor
+          : getContrastTextColor(accent, '#ffffff', '#0f172a');
+        c.font = `800 ${sf}px "Inter", system-ui, sans-serif`;
+        c.textAlign = 'center';
+        c.textBaseline = 'middle';
+        c.fillText(label, b.x + b.w / 2, b.y + b.h / 2 + 0.5, Math.max(24, b.w - 16));
+      }
+    }
+  } else if (el.type === 'swimlane') {
+    const orient = el.swimlaneOrientation || 'horizontal';
+    const sr = el.radius !== undefined ? el.radius : 12;
+    const laneNames = (el.text || 'Phase 1\nPhase 2').split('\n').filter((s) => s.trim().length > 0);
+    const lanes = laneNames.length > 0 ? laneNames : ['Section'];
+    const baseFill = fill !== 'transparent' ? fill : (isDark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.05)');
+    const headerFill = fill !== 'transparent' ? fill : (isDark ? 'rgba(99,102,241,0.18)' : 'rgba(99,102,241,0.11)');
+    const borderCol = !noStroke && el.stroke ? stroke : (isDark ? 'rgba(148,163,184,0.3)' : 'rgba(100,116,139,0.28)');
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = baseFill;
+    c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.14 : (el.opacity ?? 1);
+    c.fill();
+    c.globalAlpha = el.opacity ?? 1;
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+
+    const sf = el.fontSize || 13;
+    const labelColor = el.textColor && el.textColor !== 'transparent'
+      ? el.textColor
+      : (isDark ? '#e2e8f0' : '#1e293b');
+
+    if (orient === 'horizontal') {
+      const headerW = Math.min(120, Math.max(72, b.w * 0.16));
+      const laneH = b.h / lanes.length;
+      // Left header strip
+      c.fillStyle = headerFill;
+      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
+      c.beginPath();
+      c.moveTo(b.x, b.y);
+      c.lineTo(b.x + headerW, b.y);
+      c.lineTo(b.x + headerW, b.y + b.h);
+      c.lineTo(b.x, b.y + b.h);
+      c.closePath();
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+
+      // Vertical divider between header and body
+      c.strokeStyle = borderCol;
+      c.lineWidth = 1.25;
+      c.beginPath();
+      c.moveTo(b.x + headerW, b.y);
+      c.lineTo(b.x + headerW, b.y + b.h);
+      c.stroke();
+
+      lanes.forEach((lbl, idx) => {
+        const ly = b.y + idx * laneH;
+        if (idx > 0) {
+          c.setLineDash([6, 4]);
+          c.beginPath();
+          c.moveTo(b.x, ly);
+          c.lineTo(b.x + b.w, ly);
+          c.stroke();
+          c.setLineDash([]);
+        }
+        if (editingId !== el.id) {
+          c.fillStyle = labelColor;
+          c.font = `700 ${sf}px ${ACTIVE_FONT}`;
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(lbl.trim(), b.x + headerW / 2, ly + laneH / 2, headerW - 14);
+        }
+      });
+    } else {
+      const headerH = 38;
+      const laneW = b.w / lanes.length;
+      c.fillStyle = headerFill;
+      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
+      c.beginPath();
+      c.moveTo(b.x, b.y);
+      c.lineTo(b.x + b.w, b.y);
+      c.lineTo(b.x + b.w, b.y + headerH);
+      c.lineTo(b.x, b.y + headerH);
+      c.closePath();
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+
+      c.strokeStyle = borderCol;
+      c.lineWidth = 1.25;
+      c.beginPath();
+      c.moveTo(b.x, b.y + headerH);
+      c.lineTo(b.x + b.w, b.y + headerH);
+      c.stroke();
+
+      lanes.forEach((lbl, idx) => {
+        const lx = b.x + idx * laneW;
+        if (idx > 0) {
+          c.setLineDash([6, 4]);
+          c.beginPath();
+          c.moveTo(lx, b.y);
+          c.lineTo(lx, b.y + b.h);
+          c.stroke();
+          c.setLineDash([]);
+        }
+        if (editingId !== el.id) {
+          c.fillStyle = labelColor;
+          c.font = `700 ${sf}px ${ACTIVE_FONT}`;
+          c.textAlign = 'center';
+          c.textBaseline = 'middle';
+          c.fillText(lbl.trim(), lx + laneW / 2, b.y + headerH / 2, laneW - 14);
+        }
+      });
+    }
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.setLineDash(dash.length ? dash : [6, 4]);
+    c.strokeStyle = borderCol;
+    c.lineWidth = Math.max(1.25, sw * 0.75);
+    c.stroke();
+    c.setLineDash([]);
+  } else if (el.type === 'table') {
+    const rows: string[][] = el.tableData?.rows?.length
+      ? el.tableData.rows
+      : (el.text || 'Col 1 | Col 2 | Col 3\nItem A | Value | Notes\nItem B | Value | Notes')
+          .split('\n')
+          .map((line) => line.split('|').map((cell) => cell.trim()));
+    const nRows = Math.max(1, rows.length);
+    const nCols = Math.max(1, ...rows.map((row) => row.length));
+    const headerRow = el.tableData?.headerRow ?? true;
+    const headerCol = el.tableData?.headerCol ?? false;
+    const sr = el.radius !== undefined ? el.radius : 10;
+    const tableBg = isDark ? '#1e1e26' : '#ffffff';
+    const headerBg = fill !== 'transparent'
+      ? fill
+      : (isDark ? '#2b2b38' : '#f1f5f9');
+    const gridStroke = !noStroke && el.stroke ? stroke : (isDark ? '#383848' : '#cbd5e1');
+
+    c.shadowColor = isDark ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.08)';
+    c.shadowBlur = c.renderOptions?.fastRender ? 0 : 10;
+    c.shadowOffsetY = 3;
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.fillStyle = tableBg;
+    c.fill();
+    c.shadowColor = 'transparent';
+
+    c.save();
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.clip();
+
+    const cw = b.w / nCols;
+    const rh = b.h / nRows;
+
+    // Header shading
+    if (headerRow) {
+      c.fillStyle = headerBg;
+      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.22 : (el.opacity ?? 1);
+      c.beginPath();
+      c.moveTo(b.x, b.y);
+      c.lineTo(b.x + b.w, b.y);
+      c.lineTo(b.x + b.w, b.y + rh);
+      c.lineTo(b.x, b.y + rh);
+      c.closePath();
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+    }
+    if (headerCol) {
+      c.fillStyle = headerBg;
+      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.14 : (el.opacity ?? 1) * 0.65;
+      c.beginPath();
+      c.moveTo(b.x, b.y + (headerRow ? rh : 0));
+      c.lineTo(b.x + cw, b.y + (headerRow ? rh : 0));
+      c.lineTo(b.x + cw, b.y + b.h);
+      c.lineTo(b.x, b.y + b.h);
+      c.closePath();
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+    }
+
+    // Grid lines
+    c.strokeStyle = gridStroke;
+    c.lineWidth = 1;
+    c.beginPath();
+    for (let rIdx = 1; rIdx < nRows; rIdx++) {
+      const ly = b.y + rIdx * rh;
+      c.moveTo(b.x, ly);
+      c.lineTo(b.x + b.w, ly);
+    }
+    for (let cIdx = 1; cIdx < nCols; cIdx++) {
+      const lx = b.x + cIdx * cw;
+      c.moveTo(lx, b.y);
+      c.lineTo(lx, b.y + b.h);
+    }
+    c.stroke();
+
+    // Cell text
+    const sf = Math.max(10, Math.min(20, el.fontSize || 12.5));
+    const baseText = el.textColor && el.textColor !== 'transparent'
+      ? el.textColor
+      : (isDark ? '#e2e8f0' : '#0f172a');
+    const mutedText = el.textColor && el.textColor !== 'transparent'
+      ? el.textColor
+      : (isDark ? '#cbd5e1' : '#334155');
+    for (let rIdx = 0; rIdx < nRows; rIdx++) {
+      for (let cIdx = 0; cIdx < nCols; cIdx++) {
+        if (editingId === `${el.id}:${rIdx}:${cIdx}` || editingId === el.id) continue;
+        const val = rows[rIdx]?.[cIdx] ?? '';
+        if (!val) continue;
+        const isHdr = (headerRow && rIdx === 0) || (headerCol && cIdx === 0);
+        c.fillStyle = isHdr ? baseText : mutedText;
+        c.font = `${isHdr ? '700' : '500'} ${sf}px ${ACTIVE_FONT}`;
+        c.textAlign = 'left';
+        c.textBaseline = 'middle';
+        c.fillText(val, b.x + cIdx * cw + 10, b.y + rIdx * rh + rh / 2, Math.max(16, cw - 18));
+      }
+    }
+    c.restore();
+
+    roundRectPath(c, b.x, b.y, b.w, b.h, sr);
+    c.strokeStyle = gridStroke;
+    c.lineWidth = Math.max(1.25, sw * 0.75);
+    c.stroke();
   } else if (el.type.startsWith('wf-')) {
     drawWireframe(c, el, b, stroke, fill, sw, dash, editingId === el.id, isDark, ACTIVE_FONT);
   }

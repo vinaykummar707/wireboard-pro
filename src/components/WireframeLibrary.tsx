@@ -13,10 +13,11 @@ import { memo, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { STARTER_FLOWS, type StarterFlow } from '../data/templates';
 import { WIREFRAME_NAMES } from '../data/wireframeNames';
 import { ICON_CATEGORIES, WIREFRAME_ICONS, type IconCategory } from '../data/icons';
+import { NOTE_PRESETS } from '../data/notes';
 import type { WireframeDef } from '../types/canvas';
 import { AriaButton, AriaPopover, AriaSearch, AriaToggle } from './EditorUI';
 
-type FilterId = 'all' | 'icons' | 'shapes' | 'templates' | 'frames' | 'nav' | 'forms' | 'cards' | 'overlays' | 'mid';
+type FilterId = 'all' | 'notes' | 'icons' | 'shapes' | 'templates' | 'frames' | 'nav' | 'forms' | 'cards' | 'overlays' | 'mid';
 
 const EXTRA_SHAPES: { id: string; name: string; desc: string; svg: string }[] = [
   {
@@ -43,6 +44,7 @@ const EXTRA_SHAPES: { id: string; name: string; desc: string; svg: string }[] = 
 
 const FILTERS: { id: FilterId; label: string; cats?: string[] }[] = [
   { id: 'all', label: 'All' },
+  { id: 'notes', label: 'Notes' },
   { id: 'icons', label: 'Icons' },
   { id: 'shapes', label: 'Shapes' },
   { id: 'templates', label: 'Starter Flows' },
@@ -75,11 +77,12 @@ interface WireframeLibraryProps {
   insertWireframe: (id: string) => void;
   insertIcon: (iconId: string) => void;
   insertShape: (shapeType: string) => void;
+  insertNote: (presetId: string) => void;
   requestTemplate: (flow: StarterFlow, returnFocus: HTMLElement | null) => void;
 }
 
 export const WireframeLibrary = memo(function WireframeLibrary({
-  open, onOpenChange, buttonRef, isDark, activePill, hoverItem, insertWireframe, insertIcon, insertShape, requestTemplate,
+  open, onOpenChange, buttonRef, isDark, activePill, hoverItem, insertWireframe, insertIcon, insertShape, insertNote, requestTemplate,
 }: WireframeLibraryProps) {
   const [filter, setFilter] = useState<FilterId>('all');
   const [iconCat, setIconCat] = useState<IconCategory>('all');
@@ -145,7 +148,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
   }, [iconCat, qNorm]);
 
   const filtered = useMemo(() => {
-    if (!wireframes || ((filter === 'templates' || filter === 'icons' || filter === 'shapes') && !qNorm)) return [];
+    if (!wireframes || ((filter === 'templates' || filter === 'icons' || filter === 'shapes' || filter === 'notes') && !qNorm)) return [];
     return wireframes.filter((wf) => {
       const isMid = wf.fidelity === 'mid';
       if (filter === 'mid' && !isMid) return false;
@@ -321,7 +324,54 @@ export const WireframeLibrary = memo(function WireframeLibrary({
 
           {/* Scrollable Visual Gallery */}
           <div ref={listRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-3.5">
-            {filter === 'icons' ? (
+            {filter === 'notes' && !qNorm ? (
+              <div className="flex flex-col gap-4">
+                {([
+                  { kind: 'sticky-variant' as const, title: 'Sticky Note Styles' },
+                  { kind: 'note-element' as const, title: 'Sticky & Workshop Cards' },
+                ]).map((group) => {
+                  const items = NOTE_PRESETS.filter((p) => p.kind === group.kind);
+                  return (
+                    <section key={group.kind} className="flex flex-col gap-2">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--wb-ink-muted)]">{group.title}</span>
+                        <span className="font-mono text-[10px] font-semibold text-[var(--wb-ink-muted)]">{items.length}</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-2">
+                        {items.map((preset) => (
+                          <button
+                            key={preset.id}
+                            type="button"
+                            draggable
+                            onDragStart={(e) => {
+                              e.dataTransfer.setData('application/x-wireboard-note', preset.id);
+                              e.dataTransfer.effectAllowed = 'copy';
+                            }}
+                            onClick={() => {
+                              insertNote(preset.id);
+                              if (!pinned) close();
+                            }}
+                            title={`${preset.name} — Click to insert or drag onto canvas`}
+                            className={`flex flex-col items-stretch gap-1.5 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] p-2.5 text-left transition hover:border-[#6965db]/60 ${hoverItem}`}
+                          >
+                            <div className="flex items-center gap-2">
+                              <span
+                                className="h-6 w-6 shrink-0 rounded-md border border-black/15 shadow-xs"
+                                style={{ backgroundColor: preset.fill }}
+                              />
+                              <div className="min-w-0 flex-1">
+                                <div className="truncate text-[11px] font-semibold leading-tight">{preset.name}</div>
+                                <div className="truncate text-[10px] text-[var(--wb-ink-muted)]">{preset.desc}</div>
+                              </div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    </section>
+                  );
+                })}
+              </div>
+            ) : filter === 'icons' ? (
               <div className="flex flex-col gap-3">
                 {!qNorm && (
                   <div className="flex flex-wrap items-center gap-1">

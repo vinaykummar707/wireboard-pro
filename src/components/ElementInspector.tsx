@@ -60,6 +60,7 @@ import {
   IconLock,
   IconLockOpen,
   IconMinus,
+  IconNote,
   IconPin,
   IconPlus,
   IconPointFilled,
@@ -67,9 +68,14 @@ import {
   IconRotate,
   IconRotateClockwise,
   IconShape,
+  IconCode,
+  IconExternalLink,
+  IconLayoutList,
   IconSlash,
   IconSpace,
+  IconSticker,
   IconStrikethrough,
+  IconTable,
   IconUnderline,
   IconTextDecrease,
   IconTextIncrease,
@@ -85,7 +91,8 @@ import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
 import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
 import { makeEl } from '../data/templates';
-import { getBounds, isEditableText, LABELED_SHAPE_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
+import { CODE_LANGUAGES, createDefaultTableData, STAMP_PRESETS, STICKY_COLORS, STICKY_VARIANTS, tableDataToText } from '../data/notes';
+import { getBounds, isEditableText, LABELED_SHAPE_TYPES, NOTE_ELEMENT_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, cloneLayoutDraft, detachFromFrame, duplicateIntoBoard, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, enforceFrameZOrder, fitFrameToChildren, getDescendantIds, reorderChildInFrame, unwrapFrame } from '../utils/autoLayout';
 import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
@@ -103,7 +110,10 @@ import {
   type VerticalAlign,
   type FrameAutoLayout,
   type HandFontId,
+  type StickyVariant,
   type StrokeStyle,
+  type SwimlaneOrientation,
+  type TableData,
 } from '../types/canvas';
 
 const RECENT_COLORS_KEY = 'wireboard-pro-recent-colors';
@@ -484,6 +494,7 @@ export const ElementInspector = memo(function ElementInspector({
   const curLineHeight = selectedEl?.lineHeight ?? store.style.lineHeight ?? 1.3;
   const curRotation = selectedEl?.rotation ?? 0;
   const curCalloutTail: CalloutTail = selectedEl?.calloutTail ?? store.style.calloutTail ?? 'bl';
+  const curStickyVariant: StickyVariant = selectedEl?.stickyVariant ?? store.style.stickyVariant ?? 'classic';
   const curTextColor = selectedEl?.textColor ?? '';
 
   const swapStrokeAndFill = () => {
@@ -571,13 +582,14 @@ export const ElementInspector = memo(function ElementInspector({
   const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text'].includes(type)));
   const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
   const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
-  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'diamond', 'triangle', 'hexagon', 'parallelogram', 'placeholder', 'callout', 'frame', 'sticky', 'icon'].includes(type) || type.startsWith('wf-'));
-  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin', ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
+  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'diamond', 'triangle', 'hexagon', 'parallelogram', 'placeholder', 'callout', 'frame', 'sticky', 'icon', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
+  const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[]), ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
   const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
   const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(selectedEl.type));
   const isTextOnlySelection = types.length > 0 && allTypes((type) => type === 'text');
-  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin', ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type));
-  const canTransform = selectedElsForGrp.length > 0 && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'frame'].includes(type));
+  const isStickySelection = (selectedElsForGrp.length === 0 && store.tool === 'sticky') || (selectedElsForGrp.length > 0 && allTypes((type) => type === 'sticky'));
+  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[]), ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type));
+  const canTransform = selectedElsForGrp.length > 0 && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'frame', 'swimlane', 'table'].includes(type));
   const canSwapShape = selectedElsForGrp.length > 0 && allTypes((type) => (SWAPPABLE_SHAPE_TYPES as readonly string[]).includes(type));
   const isCalloutSelection = selectedElsForGrp.length > 0 && allTypes((type) => type === 'callout');
   const isIconSelection = selectedElsForGrp.length > 0 && allTypes((type) => type === 'icon');
@@ -1360,6 +1372,90 @@ export const ElementInspector = memo(function ElementInspector({
         </AriaPopover>
       )}
 
+      {/* Sticky Note Style Variants, Curated Colors & Size Presets */}
+      {isStickySelection && (
+        <AriaPopover
+          isDark={isDark}
+          title={`Sticky style: ${STICKY_VARIANTS.find((v) => v.id === curStickyVariant)?.label ?? 'Paper Peel'}`}
+          aria-label="Sticky note style"
+          triggerClassName={iconBtn}
+          popoverClassName="w-64 p-3"
+          trigger={<IconNote size={20} stroke={2} />}
+        >
+          <div className="flex flex-col gap-2.5 text-[11px]">
+            <div className="flex flex-col gap-1.5">
+              <span className="font-semibold opacity-70">Sticky Style</span>
+              <div className="grid grid-cols-3 gap-1.5">
+                {STICKY_VARIANTS.map((v) => (
+                  <AriaToggle
+                    key={v.id}
+                    isSelected={curStickyVariant === v.id}
+                    onChange={() => store.updateStyle({
+                      stickyVariant: v.id,
+                      radius: v.id === 'taped' || v.id === 'pinned' ? 4 : v.id === 'minimal' ? 12 : 10,
+                    })}
+                    title={`${v.label} — ${v.desc}`}
+                    aria-label={v.label}
+                    className={`h-9 flex-col rounded-xl px-1.5 text-[10px] font-semibold ${curStickyVariant === v.id ? activePill : hoverItem}`}
+                  >
+                    <span>{v.label}</span>
+                  </AriaToggle>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+              <span className="font-semibold opacity-70">Sticky Palette</span>
+              <div className="grid grid-cols-8 gap-1">
+                {STICKY_COLORS.map((c) => (
+                  <AriaButton
+                    key={c.hex}
+                    onPress={() => {
+                      setRecentColors(saveRecentColor(c.hex));
+                      store.updateStyle({ fill: c.hex });
+                    }}
+                    title={c.name}
+                    aria-label={`Sticky color ${c.name}`}
+                    className={`h-6.5 w-6.5 rounded-md border-2 ${normalizeHex(curFill) === c.hex ? 'scale-110 border-[#6965db] shadow-xs' : 'border-transparent hover:border-current/25'}`}
+                  >
+                    <span className="h-5 w-5 rounded-[4px] border border-black/15" style={{ backgroundColor: c.hex }} />
+                  </AriaButton>
+                ))}
+              </div>
+            </div>
+
+            {selectedElsForGrp.length > 0 && (
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Shape Size</span>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {([
+                    { l: 'Square', w: 184, h: 184 },
+                    { l: 'Wide', w: 248, h: 148 },
+                    { l: 'Tall', w: 164, h: 224 },
+                  ]).map((sz) => (
+                    <AriaButton
+                      key={sz.l}
+                      onPress={() => {
+                        const cur = useBoardStore.getState();
+                        const selSet = new Set(cur.selectedIds);
+                        const next = cur.elements.map((el) => (selSet.has(el.id) && !el.locked ? { ...el, w: sz.w, h: sz.h } : el));
+                        applyAutoLayout(next);
+                        syncBoundConnectors(next);
+                        store.setElements(next, true);
+                      }}
+                      title={`${sz.l} (${sz.w}×${sz.h})`}
+                      className={`h-8 rounded-lg text-[10px] font-semibold ${selectedEl?.w === sz.w && selectedEl?.h === sz.h ? activePill : hoverItem}`}
+                    >
+                      {sz.l}
+                    </AriaButton>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </AriaPopover>
+      )}
+
       {/* Frame Size Presets (when Frame tool active or Frame selected) */}
       {((selectedElsForGrp.length === 0 && store.tool === 'frame') || selectedEl?.type === 'frame') && (
         <AriaPopover
@@ -1500,6 +1596,412 @@ export const ElementInspector = memo(function ElementInspector({
             <IconPlus size={14} stroke={2} />
           </AriaButton>
         </div>
+      )}
+
+      {/* Interactive Table / Matrix Controls */}
+      {selectedEl?.type === 'table' && (() => {
+        const rawRows = selectedEl.tableData?.rows?.length
+          ? selectedEl.tableData.rows
+          : (selectedEl.text || 'Col 1 | Col 2 | Col 3\nItem A | Value | Notes\nItem B | Value | Notes')
+              .split('\n')
+              .map((line) => line.split('|').map((cell) => cell.trim()));
+        const nRows = Math.max(1, rawRows.length);
+        const nCols = Math.max(1, ...rawRows.map((r) => r.length));
+        const normalizedRows = rawRows.map((r) => Array.from({ length: nCols }, (_, i) => r[i] ?? ''));
+        const headerRow = selectedEl.tableData?.headerRow ?? true;
+        const headerCol = selectedEl.tableData?.headerCol ?? false;
+
+        const commitTable = (nextData: TableData, minW?: number, minH?: number) => {
+          const cur = useBoardStore.getState();
+          const next = cur.elements.map((el) => {
+            if (el.id !== selectedEl.id || el.locked) return el;
+            return {
+              ...el,
+              w: minW !== undefined ? Math.max(el.w, minW) : el.w,
+              h: minH !== undefined ? Math.max(el.h, minH) : el.h,
+              tableData: nextData,
+              text: tableDataToText(nextData),
+            };
+          });
+          syncBoundConnectors(next);
+          store.setElements(next, true);
+        };
+
+        return (
+          <AriaPopover
+            isDark={isDark}
+            title={`Table (${nRows}×${nCols})`}
+            aria-label="Table options"
+            triggerClassName={iconBtn}
+            popoverClassName="w-64 p-3"
+            trigger={<IconTable size={20} stroke={2} />}
+          >
+            <div className="flex flex-col gap-2.5 text-[11px]">
+              <div className="flex items-center justify-between font-semibold opacity-70">
+                <span>Rows</span>
+                <div className="flex items-center gap-1">
+                  <AriaButton
+                    onPress={() => {
+                      if (nRows <= 1) return;
+                      commitTable({ rows: normalizedRows.slice(0, -1), headerRow, headerCol });
+                    }}
+                    isDisabled={nRows <= 1}
+                    title="Remove row"
+                    aria-label="Remove row"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconMinus size={14} stroke={2} />
+                  </AriaButton>
+                  <span className="min-w-[24px] text-center font-mono font-bold">{nRows}</span>
+                  <AriaButton
+                    onPress={() => {
+                      if (nRows >= 12) return;
+                      const nextRows = [...normalizedRows, Array.from({ length: nCols }, () => '')];
+                      commitTable({ rows: nextRows, headerRow, headerCol }, undefined, nextRows.length * 36);
+                    }}
+                    isDisabled={nRows >= 12}
+                    title="Add row"
+                    aria-label="Add row"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconPlus size={14} stroke={2} />
+                  </AriaButton>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between font-semibold opacity-70">
+                <span>Columns</span>
+                <div className="flex items-center gap-1">
+                  <AriaButton
+                    onPress={() => {
+                      if (nCols <= 1) return;
+                      commitTable({ rows: normalizedRows.map((r) => r.slice(0, -1)), headerRow, headerCol });
+                    }}
+                    isDisabled={nCols <= 1}
+                    title="Remove column"
+                    aria-label="Remove column"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconMinus size={14} stroke={2} />
+                  </AriaButton>
+                  <span className="min-w-[24px] text-center font-mono font-bold">{nCols}</span>
+                  <AriaButton
+                    onPress={() => {
+                      if (nCols >= 8) return;
+                      const nextRows = normalizedRows.map((r, idx) => [...r, idx === 0 && headerRow ? `Col ${nCols + 1}` : '']);
+                      commitTable({ rows: nextRows, headerRow, headerCol }, (nCols + 1) * 96, undefined);
+                    }}
+                    isDisabled={nCols >= 8}
+                    title="Add column"
+                    aria-label="Add column"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconPlus size={14} stroke={2} />
+                  </AriaButton>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-1.5 border-t border-current/10 pt-2">
+                <AriaToggle
+                  isSelected={headerRow}
+                  onChange={() => commitTable({ rows: normalizedRows, headerRow: !headerRow, headerCol })}
+                  title="Toggle header row shading"
+                  aria-label="Header row"
+                  className={`h-8 rounded-lg text-[10px] font-semibold ${headerRow ? activePill : hoverItem}`}
+                >
+                  Header Row
+                </AriaToggle>
+                <AriaToggle
+                  isSelected={headerCol}
+                  onChange={() => commitTable({ rows: normalizedRows, headerRow, headerCol: !headerCol })}
+                  title="Toggle header column shading"
+                  aria-label="Header column"
+                  className={`h-8 rounded-lg text-[10px] font-semibold ${headerCol ? activePill : hoverItem}`}
+                >
+                  Header Col
+                </AriaToggle>
+              </div>
+
+              <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+                <span className="font-semibold opacity-70">Presets</span>
+                <div className="grid grid-cols-3 gap-1">
+                  {([
+                    { id: 'basic' as const, label: '3×3 Grid' },
+                    { id: 'matrix' as const, label: 'Matrix' },
+                    { id: 'journey' as const, label: 'Journey' },
+                  ]).map((p) => (
+                    <AriaButton
+                      key={p.id}
+                      onPress={() => {
+                        const presetData = createDefaultTableData(p.id);
+                        commitTable(presetData, presetData.rows[0].length * 105, presetData.rows.length * 42);
+                      }}
+                      title={`Apply ${p.label} preset`}
+                      className={`h-8 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                    >
+                      {p.label}
+                    </AriaButton>
+                  ))}
+                </div>
+              </div>
+            </div>
+          </AriaPopover>
+        );
+      })()}
+
+      {/* Swimlane / Section Backdrop Controls */}
+      {selectedEl?.type === 'swimlane' && (() => {
+        const orient: SwimlaneOrientation = selectedEl.swimlaneOrientation || 'horizontal';
+        const lanes = (selectedEl.text || 'Phase 1\nPhase 2').split('\n').filter((s) => s.trim().length > 0);
+        const safeLanes = lanes.length > 0 ? lanes : ['Section 1'];
+
+        const updateSwimlane = (patch: Partial<CanvasElement>) => {
+          const cur = useBoardStore.getState();
+          const next = cur.elements.map((el) => (el.id === selectedEl.id && !el.locked ? { ...el, ...patch } : el));
+          store.setElements(next, true);
+        };
+
+        return (
+          <AriaPopover
+            isDark={isDark}
+            title={`Swimlane (${safeLanes.length} lanes · ${orient})`}
+            aria-label="Swimlane options"
+            triggerClassName={iconBtn}
+            popoverClassName="w-56 p-3"
+            trigger={<IconLayoutList size={20} stroke={2} />}
+          >
+            <div className="flex flex-col gap-2.5 text-[11px]">
+              <div className="flex flex-col gap-1.5">
+                <span className="font-semibold opacity-70">Orientation</span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <AriaToggle
+                    isSelected={orient === 'horizontal'}
+                    onChange={() => updateSwimlane({ swimlaneOrientation: 'horizontal' })}
+                    title="Horizontal lanes"
+                    aria-label="Horizontal lanes"
+                    className={`h-8 gap-1 rounded-lg text-[10px] font-semibold ${orient === 'horizontal' ? activePill : hoverItem}`}
+                  >
+                    <IconLayoutRows size={14} stroke={2} />
+                    <span>Horizontal</span>
+                  </AriaToggle>
+                  <AriaToggle
+                    isSelected={orient === 'vertical'}
+                    onChange={() => updateSwimlane({ swimlaneOrientation: 'vertical' })}
+                    title="Vertical lanes"
+                    aria-label="Vertical lanes"
+                    className={`h-8 gap-1 rounded-lg text-[10px] font-semibold ${orient === 'vertical' ? activePill : hoverItem}`}
+                  >
+                    <IconLayoutColumns size={14} stroke={2} />
+                    <span>Vertical</span>
+                  </AriaToggle>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between border-t border-current/10 pt-2 font-semibold opacity-70">
+                <span>Lanes</span>
+                <div className="flex items-center gap-1">
+                  <AriaButton
+                    onPress={() => {
+                      if (safeLanes.length <= 1) return;
+                      updateSwimlane({ text: safeLanes.slice(0, -1).join('\n') });
+                    }}
+                    isDisabled={safeLanes.length <= 1}
+                    title="Remove lane"
+                    aria-label="Remove lane"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconMinus size={14} stroke={2} />
+                  </AriaButton>
+                  <span className="min-w-[24px] text-center font-mono font-bold">{safeLanes.length}</span>
+                  <AriaButton
+                    onPress={() => {
+                      if (safeLanes.length >= 8) return;
+                      updateSwimlane({ text: [...safeLanes, `Lane ${safeLanes.length + 1}`].join('\n') });
+                    }}
+                    isDisabled={safeLanes.length >= 8}
+                    title="Add lane"
+                    aria-label="Add lane"
+                    className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                  >
+                    <IconPlus size={14} stroke={2} />
+                  </AriaButton>
+                </div>
+              </div>
+            </div>
+          </AriaPopover>
+        );
+      })()}
+
+      {/* Link / Spec Reference Card Controls */}
+      {selectedEl?.type === 'link-card' && (() => {
+        const rawUrl = (selectedEl.linkUrl || '').trim();
+        const openSafeLink = () => {
+          if (!rawUrl) {
+            notify('Add a URL first');
+            return;
+          }
+          const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+          try {
+            const parsed = new URL(normalized);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+            }
+          } catch {
+            notify('Invalid URL');
+          }
+        };
+        return (
+          <>
+            <AriaPopover
+              isDark={isDark}
+              title={rawUrl ? `Link URL: ${rawUrl}` : 'Edit Link URL'}
+              aria-label="Edit link URL"
+              triggerClassName={iconBtn}
+              popoverClassName="w-72 p-3"
+              trigger={<IconLink size={20} stroke={2} />}
+            >
+              {(close) => (
+                <div className="flex flex-col gap-2 text-[11px]">
+                  <span className="font-semibold opacity-70">Spec / Reference URL</span>
+                  <input
+                    type="url"
+                    placeholder="https://example.com/spec"
+                    aria-label="Reference URL"
+                    value={selectedEl.linkUrl || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      store.setElements(
+                        useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, linkUrl: val } : el)),
+                        false,
+                      );
+                    }}
+                    onBlur={() => store.commitHistory()}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter') {
+                        e.preventDefault();
+                        store.commitHistory();
+                        close();
+                      }
+                    }}
+                    className={`h-8 w-full rounded-lg border px-2.5 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'}`}
+                  />
+                  <AriaButton
+                    onPress={() => { openSafeLink(); close(); }}
+                    className={`h-8 w-full gap-1.5 rounded-lg text-[11px] font-semibold ${activePill}`}
+                  >
+                    <IconExternalLink size={14} stroke={2} />
+                    <span>Open Link</span>
+                  </AriaButton>
+                </div>
+              )}
+            </AriaPopover>
+            <AriaButton
+              onPress={openSafeLink}
+              title={rawUrl ? `Open ${rawUrl}` : 'Open Link'}
+              aria-label="Open link in new tab"
+              className={iconBtn}
+            >
+              <IconExternalLink size={20} stroke={2} />
+            </AriaButton>
+          </>
+        );
+      })()}
+
+      {/* Code / JSON Handoff Block Controls */}
+      {selectedEl?.type === 'code-block' && (() => {
+        const curLang = (selectedEl.codeLang || 'JSON').toUpperCase();
+        return (
+          <>
+            <AriaPopover
+              isDark={isDark}
+              title={`Code Language: ${curLang}`}
+              aria-label="Code language"
+              triggerClassName={iconBtn}
+              popoverClassName="w-56 p-3"
+              trigger={<IconCode size={20} stroke={2} />}
+            >
+              {(close) => (
+                <div className="flex flex-col gap-2 text-[11px]">
+                  <span className="font-semibold opacity-70">Language Badge</span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {CODE_LANGUAGES.map((lang) => (
+                      <AriaToggle
+                        key={lang}
+                        isSelected={curLang === lang}
+                        onChange={() => {
+                          store.setElements(
+                            useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id ? { ...el, codeLang: lang } : el)),
+                            true,
+                          );
+                          close();
+                        }}
+                        title={lang}
+                        aria-label={`Language ${lang}`}
+                        className={`h-8 rounded-lg font-mono text-[10px] font-bold ${curLang === lang ? activePill : hoverItem}`}
+                      >
+                        {lang}
+                      </AriaToggle>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </AriaPopover>
+            <AriaButton
+              onPress={() => {
+                void navigator.clipboard?.writeText(selectedEl.text || '').then(
+                  () => notify('Copied code snippet'),
+                  () => notify('Could not copy snippet'),
+                );
+              }}
+              title="Copy code snippet"
+              aria-label="Copy code snippet"
+              className={iconBtn}
+            >
+              <IconCopy size={19} stroke={2} />
+            </AriaButton>
+          </>
+        );
+      })()}
+
+      {/* Quick-Review Stamp Switcher */}
+      {selectedEl?.type === 'stamp' && (
+        <AriaPopover
+          isDark={isDark}
+          title="Change Stamp"
+          aria-label="Change stamp"
+          triggerClassName={iconBtn}
+          popoverClassName="w-64 p-3"
+          trigger={<IconSticker size={20} stroke={2} />}
+        >
+          {(close) => (
+            <div className="flex flex-col gap-2 text-[11px]">
+              <span className="font-semibold opacity-70">Quick-Review Stamp</span>
+              <div className="grid grid-cols-2 gap-1.5">
+                {STAMP_PRESETS.map((st) => (
+                  <AriaButton
+                    key={st.id}
+                    onPress={() => {
+                      store.setElements(
+                        useBoardStore.getState().elements.map((el) =>
+                          el.id === selectedEl.id && !el.locked
+                            ? { ...el, stampKind: st.id, text: st.text, fill: st.fill, w: st.w, h: st.h }
+                            : el,
+                        ),
+                        true,
+                      );
+                      close();
+                    }}
+                    title={st.name}
+                    className={`h-8 justify-start gap-2 rounded-lg px-2 text-[10px] font-semibold ${selectedEl.stampKind === st.id ? activePill : hoverItem}`}
+                  >
+                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: st.fill }} />
+                    <span className="truncate">{st.name}</span>
+                  </AriaButton>
+                ))}
+              </div>
+            </div>
+          )}
+        </AriaPopover>
       )}
 
       {selectedIds.length > 0 && <div className={`mx-1 h-6 w-px shrink-0 ${divider}`} />}

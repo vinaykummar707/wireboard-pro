@@ -241,9 +241,14 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
     ty = cy + dx * sin + dy * cos;
   }
   if (el.type === 'path') return hitVector(el, b, tx, ty, pad);
-  if (el.type === 'frame') {
+  if (el.type === 'frame' || el.type === 'swimlane') {
     const edgePad = Math.max(12 / zoom, 10);
-    const inHeader = tx >= b.x - pad && tx <= b.x + Math.min(b.w, 160) && ty >= b.y - 26 / zoom && ty <= b.y + edgePad;
+    const isLane = el.type === 'swimlane';
+    const inHeader = isLane
+      ? (el.swimlaneOrientation === 'vertical'
+          ? (tx >= b.x - pad && tx <= b.x + b.w + pad && ty >= b.y - pad && ty <= b.y + 42)
+          : (tx >= b.x - pad && tx <= b.x + 128 && ty >= b.y - pad && ty <= b.y + b.h + pad))
+      : (tx >= b.x - pad && tx <= b.x + Math.min(b.w, 160) && ty >= b.y - 26 / zoom && ty <= b.y + edgePad);
     const onLeft = Math.abs(tx - b.x) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
     const onRight = Math.abs(tx - (b.x + b.w)) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
     const onTop = Math.abs(ty - b.y) <= edgePad && tx >= b.x - pad && tx <= b.x + b.w + pad;
@@ -275,13 +280,15 @@ export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: 
     if (skipLocked && ancestorBlocked(element, 'locked')) continue;
     if (hitTestElement(element, point.x, point.y, zoom)) return element;
   }
-  // Fallback: allow selecting transparent frames by clicking inside their empty interior
-  for (let i = elements.length - 1; i >= 0; i--) {
-    const element = elements[i];
-    if (element.type !== 'frame' || element.containerOnly || ancestorBlocked(element, 'hidden')) continue;
-    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
-    const b = getBounds(element);
-    if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
+  // Fallback: allow selecting transparent frames, then swimlane backdrops, by clicking inside their empty interior
+  for (const fallbackType of ['frame', 'swimlane'] as const) {
+    for (let i = elements.length - 1; i >= 0; i--) {
+      const element = elements[i];
+      if (element.type !== fallbackType || element.containerOnly || ancestorBlocked(element, 'hidden')) continue;
+      if (skipLocked && ancestorBlocked(element, 'locked')) continue;
+      const b = getBounds(element);
+      if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
+    }
   }
   return undefined;
 }
@@ -326,6 +333,17 @@ export const SWAPPABLE_SHAPE_TYPES = [
   'placeholder',
 ] as const;
 
+export const NOTE_ELEMENT_TYPES = [
+  'note-checklist',
+  'note-card',
+  'note-todo',
+  'note-feedback',
+  'note-decision',
+  'note-quote',
+  'link-card',
+  'code-block',
+] as const;
+
 export function isEditableText(el?: CanvasElement | null): boolean {
   if (!el) return false;
   return (
@@ -333,9 +351,13 @@ export function isEditableText(el?: CanvasElement | null): boolean {
     el.type === 'sticky' ||
     el.type === 'callout' ||
     el.type === 'frame' ||
+    el.type === 'swimlane' ||
+    el.type === 'table' ||
+    el.type === 'stamp' ||
     el.type === 'arrow' ||
     el.type === 'line' ||
     el.type === 'pin' ||
+    (NOTE_ELEMENT_TYPES as readonly string[]).includes(el.type) ||
     (LABELED_SHAPE_TYPES as readonly string[]).includes(el.type) ||
     el.type.startsWith('wf-')
   );

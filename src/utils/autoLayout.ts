@@ -74,15 +74,20 @@ export function getDescendantIds(els: CanvasElement[], frameId: string): Set<str
  */
 export function enforceFrameZOrder(els: CanvasElement[]): void {
   const frameIds = new Set<string>();
+  let hasSwimlane = false;
   for (const el of els) {
     if (el.type === 'frame') frameIds.add(el.id);
+    if (el.type === 'swimlane') hasSwimlane = true;
   }
-  if (frameIds.size === 0) return;
+  if (frameIds.size === 0 && !hasSwimlane) return;
 
   const childrenByParent = new Map<string, CanvasElement[]>();
+  const swimlanes: CanvasElement[] = [];
   const roots: CanvasElement[] = [];
   for (const el of els) {
-    if (el.parentFrameId && frameIds.has(el.parentFrameId) && el.parentFrameId !== el.id) {
+    if (el.type === 'swimlane' && !el.parentFrameId) {
+      swimlanes.push(el);
+    } else if (el.parentFrameId && frameIds.has(el.parentFrameId) && el.parentFrameId !== el.id) {
       const list = childrenByParent.get(el.parentFrameId);
       if (list) list.push(el);
       else childrenByParent.set(el.parentFrameId, [el]);
@@ -102,6 +107,7 @@ export function enforceFrameZOrder(els: CanvasElement[]): void {
       for (const k of kids) emit(k);
     }
   };
+  for (const s of swimlanes) emit(s);
   for (const r of roots) emit(r);
   for (const el of els) emit(el);
 
@@ -249,7 +255,7 @@ export function adoptFrameChildren(els: CanvasElement[], frameId: string) {
   const candidates: CanvasElement[] = [];
   for (const el of els) {
     if (el.id === frameId || el.hidden || el.locked) continue;
-    if (el.type === 'line' || el.type === 'arrow') continue;
+    if (el.type === 'line' || el.type === 'arrow' || el.type === 'swimlane') continue;
     if (el.parentFrameId && el.parentFrameId !== frameId) continue;
     if (el.type === 'frame' && isDescendantOf(els, frameId, el.id)) continue;
     const cb = getBounds(el);
@@ -505,8 +511,8 @@ export function computeDropTarget(
   wx: number,
   wy: number
 ): DropTargetInfo | null {
-  // Skip connectors-only drags (lines/arrows bind to anchors rather than nesting in frames)
-  const hasNestable = els.some((el) => draggedIds.has(el.id) && el.type !== 'line' && el.type !== 'arrow');
+  // Skip connectors/swimlanes-only drags (they stay independent rather than nesting in frames)
+  const hasNestable = els.some((el) => draggedIds.has(el.id) && el.type !== 'line' && el.type !== 'arrow' && el.type !== 'swimlane');
   if (!hasNestable) return null;
 
   const byId = new Map(els.map((e) => [e.id, e]));

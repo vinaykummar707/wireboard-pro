@@ -42,9 +42,10 @@ import { flushBoardSave, getBoardDocument, useBoardStore } from './store/useBoar
 import { readBoardBackup, writeBoardBackup, type PersistedBoard } from './store/boardStorage';
 import { WIREFRAME_NAMES } from './data/wireframeNames';
 import { ICON_BY_ID, WIREFRAME_ICONS } from './data/icons';
+import { createDefaultTableData, NOTE_PRESET_BY_ID, NOTE_PRESETS, STAMP_PRESET_BY_ID, STAMP_PRESETS, tableDataToText } from './data/notes';
 import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
-import { getDescendantIds } from './utils/autoLayout';
+import { enforceFrameZOrder, getDescendantIds } from './utils/autoLayout';
 import { getBounds, screenToWorld } from './utils/geometry';
 import { deleteElements , duplicateIntoBoard } from './utils/boardElements';
 import { AriaButton, AriaModal, AriaPopover, AriaSearch, AriaToggle, AriaToolbar } from './components/EditorUI';
@@ -55,6 +56,8 @@ import {
   type Camera,
   type Point,
   type GridMode,
+  type StampKind,
+  type StickyVariant,
   type ToolType,
 } from './types/canvas';
 
@@ -73,6 +76,17 @@ const PRIMITIVE_LABELS: Record<string, string> = {
   highlighter: 'Highlighter',
   text: 'Text',
   sticky: 'Sticky Note',
+  'note-checklist': 'Checklist Note',
+  'note-card': 'Index Card',
+  'note-todo': 'Task Card',
+  'note-feedback': 'Review Comment',
+  'note-decision': 'Decision Callout',
+  'note-quote': 'User Quote',
+  'link-card': 'Link / Spec Card',
+  'code-block': 'Code / JSON Block',
+  stamp: 'Stamp',
+  swimlane: 'Swimlane Backdrop',
+  table: 'Table / Matrix',
   pin: 'Annotation Pin',
   frame: 'Frame',
   image: 'Image',
@@ -440,7 +454,7 @@ export default function App() {
         '7': 'arrow', 'a': 'arrow', 'l': 'line',
         '8': 'text', 't': 'text',
         '9': 'sticky', 'n': 'pin', 'e': 'eraser',
-        'f': 'frame', 'k': 'laser',
+        'f': 'frame', 's': 'swimlane', 'g': 'table', 'k': 'laser',
       };
       if (e.key.toLowerCase() === 'i' && !e.metaKey && !e.ctrlKey && !e.altKey) {
         fileInputRef.current?.click();
@@ -520,6 +534,130 @@ export default function App() {
     current.setSelectedIds([element.id]);
     current.setTool('select');
     notify(`Inserted ${shapeType}`);
+  };
+
+  const insertNote = (presetId: string) => {
+    const preset = NOTE_PRESET_BY_ID[presetId];
+    if (!preset) return;
+    const current = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - preset.w / 2, center.y - preset.h / 2);
+    const element = makeEl(preset.type, {
+      x: pos.x,
+      y: pos.y,
+      w: preset.w,
+      h: preset.h,
+      fill: preset.fill,
+      stroke: preset.stroke,
+      radius: preset.radius,
+      fontSize: preset.fontSize,
+      text: preset.text,
+      ...(preset.stickyVariant ? { stickyVariant: preset.stickyVariant } : {}),
+      ...(preset.linkUrl ? { linkUrl: preset.linkUrl } : {}),
+      ...(preset.codeLang ? { codeLang: preset.codeLang } : {}),
+    });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify(`Added ${preset.name}`);
+  };
+
+  const insertStickyVariant = (variant: StickyVariant) => {
+    const current = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - 92, center.y - 82);
+    const fill = current.style.fill && current.style.fill !== 'transparent' ? current.style.fill : '#fef08a';
+    const element = makeEl('sticky', {
+      x: pos.x,
+      y: pos.y,
+      w: 184,
+      h: 164,
+      fill,
+      stroke: 'transparent',
+      stickyVariant: variant,
+      radius: variant === 'taped' || variant === 'pinned' ? 4 : 10,
+      fontSize: 14,
+      text: 'Double-click to edit note',
+    });
+    current.updateStyle({ stickyVariant: variant });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify('Added Sticky Note');
+  };
+
+  const insertStamp = (kind: StampKind) => {
+    const st = STAMP_PRESET_BY_ID[kind];
+    if (!st) return;
+    const current = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - st.w / 2, center.y - st.h / 2);
+    const element = makeEl('stamp', {
+      x: pos.x,
+      y: pos.y,
+      w: st.w,
+      h: st.h,
+      fill: st.fill,
+      stroke: st.stroke,
+      textColor: st.textColor,
+      stampKind: st.id,
+      text: st.label,
+      rotation: st.rotation ?? 0,
+      fontSize: st.shape === 'circle' ? 16 : 12,
+      fontWeight: 'bold',
+    });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify(`Stamped ${st.name}`);
+  };
+
+  const insertSwimlane = () => {
+    const current = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - 420, center.y - 220);
+    const element = makeEl('swimlane', {
+      x: pos.x,
+      y: pos.y,
+      w: 840,
+      h: 440,
+      fill: '#eff6ff',
+      stroke: '#6366f1',
+      strokeStyle: 'dashed',
+      radius: 12,
+      swimlaneOrientation: 'horizontal',
+      text: 'User\nSystem',
+    });
+    const next = [...current.elements, element];
+    enforceFrameZOrder(next);
+    current.setElements(next, true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify('Added Swimlane Backdrop');
+  };
+
+  const insertTable = (preset: 'basic' | 'matrix' | 'journey' = 'basic') => {
+    const current = useBoardStore.getState();
+    const td = createDefaultTableData(preset);
+    const w = preset === 'basic' ? 420 : 540;
+    const h = preset === 'basic' ? 180 : 220;
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+    const element = makeEl('table', {
+      x: pos.x,
+      y: pos.y,
+      w,
+      h,
+      fill: '#ffffff',
+      stroke: '#cbd5e1',
+      radius: 8,
+      tableData: td,
+      text: tableDataToText(td),
+    });
+    current.setElements([...current.elements, element], true);
+    current.setSelectedIds([element.id]);
+    current.setTool('select');
+    notify(preset === 'matrix' ? 'Added Feature Matrix' : preset === 'journey' ? 'Added User Journey Table' : 'Added Table');
   };
 
   const closeExport = () => {
@@ -726,6 +864,9 @@ export default function App() {
           insertWireframe={(id) => { void insertWireframe(id); }}
           insertIcon={insertIcon}
           insertShape={insertShape}
+          insertNote={insertNote}
+          insertStickyVariant={insertStickyVariant}
+          insertStamp={insertStamp}
           requestTemplate={(flow, opener) => requestPageAction({ kind: 'template', flow }, opener ?? libraryRef.current)}
           uploadImage={() => fileInputRef.current?.click()}
         />
@@ -1138,13 +1279,13 @@ export default function App() {
               const cur = useBoardStore.getState();
               const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, cur.camera);
               const frame = makeEl('frame', { x: Math.round(center.x - 195), y: Math.round(center.y - 422), w: 390, h: 844, fill: 'transparent', radius: 12, text: `Mobile ${cur.elements.filter((x) => x.type === 'frame').length + 1}` });
-              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); notify('Added Mobile Frame (390×844)');
+              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); cur.setTool('select'); notify('Added Mobile Frame (390×844)');
             } },
             { id: 'act-frame-desktop', group: 'Insert', label: 'Insert Desktop Frame (1440×900)', run: () => {
               const cur = useBoardStore.getState();
               const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, cur.camera);
               const frame = makeEl('frame', { x: Math.round(center.x - 720), y: Math.round(center.y - 450), w: 1440, h: 900, fill: 'transparent', radius: 12, text: `Desktop ${cur.elements.filter((x) => x.type === 'frame').length + 1}` });
-              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); notify('Added Desktop Frame (1440×900)');
+              cur.setElements([...cur.elements, frame], true); cur.setSelectedIds([frame.id]); cur.setTool('select'); notify('Added Desktop Frame (1440×900)');
             } },
             { id: 'act-img', group: 'Insert', shortcut: 'I', label: 'Upload Image to Canvas', run: () => fileInputRef.current?.click() },
             { id: 'act-fit', group: 'View', shortcut: '0', label: 'Fit Canvas to Content', run: () => fitContent() },
@@ -1175,7 +1316,25 @@ export default function App() {
             { id: 'sh-div', group: 'Shape', label: 'Insert Divider Line', run: () => insertShape('divider') },
             { id: 'sh-ph', group: 'Shape', label: 'Insert X-Placeholder Box', run: () => insertShape('placeholder') },
           ];
-          const all: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [...actions, ...shapeItems, ...wfItems, ...iconItems];
+          const noteItems = NOTE_PRESETS.map((p) => ({
+            id: `note-${p.id}`,
+            group: 'Note',
+            label: `Insert ${p.name}`,
+            run: () => insertNote(p.id),
+          }));
+          const stampItems = STAMP_PRESETS.map((st) => ({
+            id: `stamp-${st.id}`,
+            group: 'Stamp',
+            label: `Stamp: ${st.name}`,
+            run: () => insertStamp(st.id),
+          }));
+          const structuredItems = [
+            { id: 'ins-swimlane', group: 'Insert', shortcut: 'S', label: 'Insert Swimlane / Section Backdrop', run: () => insertSwimlane() },
+            { id: 'ins-table', group: 'Insert', shortcut: 'G', label: 'Insert Interactive Table (3×3)', run: () => insertTable('basic') },
+            { id: 'ins-matrix', group: 'Insert', label: 'Insert Feature Matrix Table', run: () => insertTable('matrix') },
+            { id: 'ins-journey', group: 'Insert', label: 'Insert User Journey Table', run: () => insertTable('journey') },
+          ];
+          const all: { id: string; group: string; shortcut?: string; label: string; run: () => void }[] = [...actions, ...structuredItems, ...stampItems, ...noteItems, ...shapeItems, ...wfItems, ...iconItems];
           const matches = (q ? all.filter((x) => x.label.toLowerCase().includes(q) || x.group.toLowerCase().includes(q)) : all).slice(0, 14);
           return (
             <div className="flex flex-col gap-2">
