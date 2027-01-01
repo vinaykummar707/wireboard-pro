@@ -1,7 +1,7 @@
 import { makeEl } from '../data/templates';
 import {
   HAND_FONTS,
-  type BoardPage, type CanvasElement, type GridMode, type HandFontId, type ThemeMode,
+  type BoardPage, type CanvasElement, type GridMode, type HandFontId, type ThemeMode, type WireframeTheme,
 } from '../types/canvas';
 import { DEFAULT_AUTO_LAYOUT } from '../utils/autoLayout';
 import { detachFromFrame } from '../utils/boardElements';
@@ -10,12 +10,14 @@ import { syncBoundConnectors } from '../utils/geometry';
 export interface PersistedBoard {
   title: string;
   theme: ThemeMode;
+  wireframeTheme?: WireframeTheme;
   canvasFont: HandFontId;
   gridMode: GridMode;
   snapToGrid: boolean;
   sketchMode: boolean;
   pages: BoardPage[];
   activePageId: string;
+  mediaAssets?: Record<string, string>;
 }
 
 const record = (value: unknown): Record<string, unknown> | undefined =>
@@ -26,26 +28,52 @@ const text = (value: unknown): value is string => typeof value === 'string';
 const option = <T>(value: unknown, choices: readonly T[]): T | undefined =>
   choices.find((choice) => choice === value);
 
-function sanitizeElement(value: unknown): CanvasElement | undefined {
+function sanitizeElement(value: unknown, mediaAssets?: Record<string, string>): CanvasElement | undefined {
   const raw = record(value);
   if (!raw || !text(raw.id) || !raw.id || !text(raw.type) || !raw.type ||
       !num(raw.x) || !num(raw.y) || !num(raw.w) || !num(raw.h)) return;
 
   const el = makeEl(raw.type, { id: raw.id, x: raw.x, y: raw.y, w: raw.w, h: raw.h });
-  for (const key of ['stroke', 'fill', 'text', 'fontFamily', 'imageSrc', 'groupId', 'parentFrameId'] as const) {
+  for (const key of ['stroke', 'fill', 'text', 'textColor', 'fontFamily', 'imageSrc', 'imageAssetId', 'groupId', 'parentFrameId', 'iconName', 'linkUrl', 'codeLang', 'embedDuration'] as const) {
     const value = raw[key];
     if (text(value)) el[key] = value;
   }
-  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize'] as const) {
+  if (!el.imageSrc && el.imageAssetId && mediaAssets && text(mediaAssets[el.imageAssetId])) {
+    el.imageSrc = mediaAssets[el.imageAssetId];
+  }
+  if (text(raw.stampKind)) el.stampKind = raw.stampKind as CanvasElement['stampKind'];
+  el.stickyVariant = option(raw.stickyVariant, ['classic', 'taped', 'pinned', 'lined', 'minimal', 'outline']);
+  el.swimlaneOrientation = option(raw.swimlaneOrientation, ['horizontal', 'vertical']);
+  el.imageFit = option(raw.imageFit, ['cover', 'contain', 'fill']);
+  el.imageMask = option(raw.imageMask, ['none', 'circle', 'browser', 'phone']);
+  el.imageFilter = option(raw.imageFilter, ['none', 'grayscale', 'muted']);
+  el.embedProvider = option(raw.embedProvider, ['youtube', 'loom', 'vimeo', 'figma', 'link']);
+  const crop = record(raw.imageCrop);
+  if (crop && num(crop.x) && num(crop.y) && num(crop.w) && num(crop.h) && crop.w > 0 && crop.h > 0) {
+    el.imageCrop = {
+      x: Math.max(0, Math.min(0.95, crop.x)),
+      y: Math.max(0, Math.min(0.95, crop.y)),
+      w: Math.max(0.05, Math.min(1, crop.w)),
+      h: Math.max(0.05, Math.min(1, crop.h)),
+    };
+  }
+  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize', 'pinNumber', 'lineHeight', 'rotation', 'imageNaturalWidth', 'imageNaturalHeight'] as const) {
     const value = raw[key];
     if (num(value)) el[key] = value;
   }
-  for (const key of ['locked', 'hidden', 'containerOnly'] as const) {
+  for (const key of ['locked', 'hidden', 'containerOnly', 'clipContent', 'flipX', 'flipY', 'imageShadow', 'imageCaption'] as const) {
     if (typeof raw[key] === 'boolean') el[key] = raw[key];
   }
   el.strokeStyle = option(raw.strokeStyle, ['solid', 'dashed', 'dotted']);
   el.arrowHead = option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
+  el.startArrowHead = option(raw.startArrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
   el.connectorStyle = option(raw.connectorStyle, ['straight', 'curved', 'elbow']);
+  el.fontWeight = option(raw.fontWeight, ['normal', 'bold']);
+  el.fontStyle = option(raw.fontStyle, ['normal', 'italic']);
+  el.textDecoration = option(raw.textDecoration, ['none', 'underline', 'line-through']);
+  el.textAlign = option(raw.textAlign, ['left', 'center', 'right']);
+  el.verticalAlign = option(raw.verticalAlign, ['top', 'middle', 'bottom']);
+  el.calloutTail = option(raw.calloutTail, ['bl', 'br', 'tl', 'tr']);
   el.layoutPosition = option(raw.layoutPosition === 'auto' ? 'flow' : raw.layoutPosition, ['flow', 'absolute']);
   el.alignSelf = option(raw.alignSelf, ['auto', 'start', 'center', 'end', 'stretch']);
   el.flexGrow = option(raw.flexGrow, [0, 1]);
@@ -108,6 +136,13 @@ function sanitizeElement(value: unknown): CanvasElement | undefined {
 export function readPersistedBoard(value: unknown): { board: PersistedBoard | null; recovered: boolean } {
   const raw = record(value);
   if (!raw) return { board: null, recovered: true };
+  const rawAssets = record(raw.mediaAssets);
+  const mediaAssets: Record<string, string> = {};
+  if (rawAssets) {
+    for (const [k, v] of Object.entries(rawAssets)) {
+      if (text(v) && (isEmbeddedImage(v) || isSafeImageUrl(v))) mediaAssets[k] = v;
+    }
+  }
   // Older single-page saves contain elements at the top level.
   const source = Array.isArray(raw.pages) ? raw.pages : Array.isArray(raw.elements)
     ? [{ id: 'page_1', name: 'Page 1', elements: raw.elements, camera: raw.camera }]
@@ -131,7 +166,7 @@ export function readPersistedBoard(value: unknown): { board: PersistedBoard | nu
     const pageElements = Array.isArray(page.elements) ? page.elements : [];
     recovered ||= !Array.isArray(page.elements);
     for (const value of pageElements) {
-      const el = sanitizeElement(value);
+      const el = sanitizeElement(value, mediaAssets);
       if (!el || byId.has(el.id)) {
         recovered = true;
         continue;
@@ -177,20 +212,49 @@ export function readPersistedBoard(value: unknown): { board: PersistedBoard | nu
     board: {
       title: text(raw.title) ? raw.title : 'Mobile App Pro',
       theme: option(raw.theme, ['light', 'dark']) ?? 'light',
+      wireframeTheme: option<WireframeTheme>(raw.wireframeTheme, ['indigo', 'mono', 'ocean', 'slate']) ?? 'indigo',
       canvasFont: option<HandFontId>(raw.canvasFont, HAND_FONTS.map((font) => font.id)) ?? 'patrick',
       gridMode: option<GridMode>(raw.gridMode, ['dots', 'lines', 'cross', 'none']) ?? 'dots',
       snapToGrid: raw.snapToGrid === true,
       sketchMode: raw.sketchMode === true,
       pages,
       activePageId: pages.find((page) => page.id === raw.activePageId)?.id ?? pages[0].id,
+      ...(Object.keys(mediaAssets).length ? { mediaAssets } : {}),
     },
+  };
+}
+
+/** Deduplicate identical embedded image data URIs into board.mediaAssets before saving or exporting JSON. */
+export function compactBoardMedia(board: PersistedBoard): PersistedBoard {
+  const mediaAssets: Record<string, string> = {};
+  const bySource = new Map<string, string>();
+  let seq = 1;
+  const pages = board.pages.map((page) => ({
+    ...page,
+    elements: page.elements.map((el) => {
+      if (!el.imageSrc) return el;
+      let assetId = el.imageAssetId || bySource.get(el.imageSrc);
+      if (!assetId) {
+        assetId = `asset_${seq++}`;
+        while (mediaAssets[assetId]) assetId = `asset_${seq++}`;
+      }
+      if (!mediaAssets[assetId]) mediaAssets[assetId] = el.imageSrc;
+      bySource.set(el.imageSrc, assetId);
+      const { imageSrc: _omitted, ...rest } = el;
+      return { ...rest, imageAssetId: assetId };
+    }),
+  }));
+  return {
+    ...board,
+    pages,
+    ...(Object.keys(mediaAssets).length ? { mediaAssets } : {}),
   };
 }
 
 const BACKUP_FORMAT = 'wireboard-pro';
 
 export function writeBoardBackup(board: PersistedBoard): string {
-  return JSON.stringify({ format: BACKUP_FORMAT, version: 1, board }, null, 2);
+  return JSON.stringify({ format: BACKUP_FORMAT, version: 1, board: compactBoardMedia(board) }, null, 2);
 }
 
 export function readBoardBackup(source: string): PersistedBoard {
@@ -214,12 +278,16 @@ export function readBoardBackup(source: string): PersistedBoard {
   }
   const { board, recovered } = readPersistedBoard(data);
   if (!board || recovered) throw new Error('The backup contains missing or invalid board data.');
-  if (board.pages.some((page) => page.elements.some((el) => el.imageSrc && !isEmbeddedImage(el.imageSrc)))) {
-    throw new Error('The backup contains an image that is not embedded.');
+  if (board.pages.some((page) => page.elements.some((el) => el.imageSrc && !isEmbeddedImage(el.imageSrc) && !isSafeImageUrl(el.imageSrc)))) {
+    throw new Error('The backup contains an image that is not embedded or a valid URL.');
   }
   return board;
 }
 
 export function isEmbeddedImage(source: string): boolean {
   return /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=\s]+$/i.test(source);
+}
+
+export function isSafeImageUrl(source: string): boolean {
+  return /^https?:\/\/[^\s]+$/i.test(source);
 }

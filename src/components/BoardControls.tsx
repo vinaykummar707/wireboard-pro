@@ -1,4 +1,4 @@
-import { memo, type Ref } from 'react';
+import { memo, useLayoutEffect, useRef, type Ref } from 'react';
 import { IconArrowBackUp, IconArrowForwardUp } from '@tabler/icons-react';
 import { useBoardStore } from '../store/useBoardStore';
 import { AriaButton, AriaToolbar } from './EditorUI';
@@ -21,16 +21,27 @@ export const HistoryControls = memo(function HistoryControls({ island, hoverItem
 
 export const CanvasZoomReadout = memo(function CanvasZoomReadout({
   buttonRef, fitContent, hoverItem,
-}: { buttonRef: Ref<HTMLButtonElement>; fitContent: () => void; hoverItem: string }) {
+}: { buttonRef: Ref<HTMLSpanElement>; fitContent: () => void; hoverItem: string }) {
   const percent = useBoardStore((state) => Math.round(state.camera.zoom * 100));
+  const localSpanRef = useRef<HTMLSpanElement | null>(null);
+  useLayoutEffect(() => {
+    if (localSpanRef.current) localSpanRef.current.textContent = `${percent}%`;
+  }, [percent]);
+  const assignRef = (node: HTMLSpanElement | null) => {
+    localSpanRef.current = node;
+    if (typeof buttonRef === 'function') buttonRef(node);
+    else if (buttonRef && 'current' in buttonRef) {
+      (buttonRef as { current: HTMLSpanElement | null }).current = node;
+    }
+  };
   return (
     <AriaButton
-      buttonRef={buttonRef}
       onPress={fitContent}
+      title="Reset / Fit content (0)"
       aria-label={`Fit content, canvas zoom ${percent} percent`}
       className={`h-9 min-w-[52px] rounded-xl px-2 text-xs font-semibold ${hoverItem}`}
     >
-      {percent}%
+      <span ref={assignRef}>{`${percent}%`}</span>
     </AriaButton>
   );
 });

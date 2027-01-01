@@ -1,4 +1,4 @@
-import type { Bounds, Point } from '../types/canvas';
+import type { Bounds, Point, WireframeTheme } from '../types/canvas';
 import type { DrawingContext } from './renderer';
 
 const TAU = 2 * Math.PI;
@@ -55,8 +55,8 @@ export class SvgDrawingContext implements DrawingContext {
 
   readonly renderOptions: NonNullable<DrawingContext['renderOptions']>;
 
-  constructor(private metrics: CanvasRenderingContext2D, sketchMode: boolean) {
-    this.renderOptions = { sketchMode, fastRender: false };
+  constructor(private metrics: CanvasRenderingContext2D, sketchMode: boolean, wireframeTheme: WireframeTheme = 'indigo') {
+    this.renderOptions = { sketchMode, fastRender: false, wireframeTheme };
   }
 
   get fillStyle(): string { return this.state.fillStyle; }
@@ -96,6 +96,7 @@ export class SvgDrawingContext implements DrawingContext {
   restore() { this.state = this.stack.pop() ?? this.state; }
   translate(x: number, y: number) { this.state.transform += ` translate(${x} ${y})`; }
   rotate(angle: number) { this.state.transform += ` rotate(${angle * 180 / Math.PI})`; }
+  scale(x: number, y: number) { this.state.transform += ` scale(${x} ${y})`; }
   setLineDash(dash: number[]) { this.state.dash = dash; }
 
   beginPath() {
@@ -217,8 +218,16 @@ export class SvgDrawingContext implements DrawingContext {
       svgTag('path', { d: this.path, transform: this.pathTransform || undefined })));
     this.state.clip = `url(#${id})`;
   }
-  image(source: string, { x, y, w, h }: Bounds) {
-    this.emit('image', { href: source, x, y, width: w, height: h, preserveAspectRatio: 'none' });
+  image(source: string, { x, y, w, h }: Bounds, preserveAspectRatio = 'none') {
+    this.emit('image', {
+      href: source,
+      x,
+      y,
+      width: w,
+      height: h,
+      transform: this.state.transform || undefined,
+      preserveAspectRatio,
+    });
   }
 
   measureText(text: string) {

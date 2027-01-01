@@ -14,7 +14,10 @@ export type ToolType =
   | 'arrow'
   | 'text'
   | 'sticky'
+  | 'pin'
   | 'frame'
+  | 'swimlane'
+  | 'table'
   | 'image'
   | 'laser';
 
@@ -24,7 +27,66 @@ export type ConnectorStyle = 'straight' | 'curved' | 'elbow';
 export type AnchorSide = 'top' | 'right' | 'bottom' | 'left';
 export type GridMode = 'dots' | 'lines' | 'cross' | 'none';
 export type ThemeMode = 'light' | 'dark';
-export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie';
+export type WireframeTheme = 'indigo' | 'mono' | 'ocean' | 'slate';
+export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie' | 'sans' | 'mono';
+export type TextAlign = 'left' | 'center' | 'right';
+export type VerticalAlign = 'top' | 'middle' | 'bottom';
+export type FontWeight = 'normal' | 'bold';
+export type FontStyle = 'normal' | 'italic';
+export type TextDecoration = 'none' | 'underline' | 'line-through';
+export type CalloutTail = 'bl' | 'br' | 'tl' | 'tr';
+export type StickyVariant = 'classic' | 'taped' | 'pinned' | 'lined' | 'minimal' | 'outline';
+export type StampKind =
+  | 'approved'
+  | 'wip'
+  | 'blocked'
+  | 'review'
+  | 'warning'
+  | 'bug'
+  | 'draft'
+  | 'urgent'
+  | 'thumbs-up'
+  | 'fire'
+  | 'heart'
+  | 'party'
+  | 'dot-vote'
+  | 'question'
+  | 'mind-blown'
+  | 'clap'
+  | 'idea'
+  | 'rocket'
+  | 'star'
+  | 'trophy'
+  | 'target'
+  | 'lightning'
+  | 'diamond'
+  | 'megaphone'
+  | 'crown'
+  | 'clock'
+  | 'lock'
+  | 'coffee'
+  | 'flag'
+  | 'puzzle'
+  | 'gift'
+  | 'checkmark';
+export type SwimlaneOrientation = 'horizontal' | 'vertical';
+export type ImageFit = 'cover' | 'contain' | 'fill';
+export type ImageMask = 'none' | 'circle' | 'browser' | 'phone';
+export type ImageFilter = 'none' | 'grayscale' | 'muted';
+export type EmbedProvider = 'youtube' | 'loom' | 'vimeo' | 'figma' | 'link';
+
+export interface ImageCrop {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface TableData {
+  rows: string[][];
+  headerRow?: boolean;
+  headerCol?: boolean;
+}
 
 export interface ConnectorBind {
   id: string;
@@ -49,6 +111,8 @@ export interface FrameAutoLayout {
 }
 
 export const HAND_FONTS: { id: HandFontId; label: string; family: string }[] = [
+  { id: 'sans', label: 'Clean Sans', family: '"Inter", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif' },
+  { id: 'mono', label: 'Monospace', family: '"JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace' },
   { id: 'patrick', label: 'Patrick Hand', family: '"Patrick Hand", "Segoe Print", cursive' },
   { id: 'caveat', label: 'Caveat', family: '"Caveat", "Bradley Hand", cursive' },
   { id: 'architects', label: 'Architects', family: '"Architects Daughter", "Chalkboard SE", cursive' },
@@ -97,19 +161,51 @@ export interface CanvasElement {
   strokeWidth: number;
   strokeStyle?: StrokeStyle;
   arrowHead?: ArrowHead;
+  startArrowHead?: ArrowHead;
   connectorStyle?: ConnectorStyle;
   startBind?: ConnectorBind;
   endBind?: ConnectorBind;
   imageSrc?: string;
+  imageAssetId?: string;
+  imageFit?: ImageFit;
+  imageMask?: ImageMask;
+  imageFilter?: ImageFilter;
+  imageCrop?: ImageCrop;
+  imageNaturalWidth?: number;
+  imageNaturalHeight?: number;
+  imageShadow?: boolean;
+  imageCaption?: boolean;
+  embedProvider?: EmbedProvider;
+  embedDuration?: string;
   opacity?: number;
   radius?: number;
   fontSize?: number;
   fontFamily?: string;
+  textColor?: string;
+  fontWeight?: FontWeight;
+  fontStyle?: FontStyle;
+  textDecoration?: TextDecoration;
+  textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
+  lineHeight?: number;
+  rotation?: number;
+  flipX?: boolean;
+  flipY?: boolean;
+  calloutTail?: CalloutTail;
+  stickyVariant?: StickyVariant;
+  stampKind?: StampKind;
+  swimlaneOrientation?: SwimlaneOrientation;
+  tableData?: TableData;
+  linkUrl?: string;
+  codeLang?: string;
+  iconName?: string;
+  pinNumber?: number;
   text?: string;
   locked?: boolean;
   hidden?: boolean;
   groupId?: string;
   autoLayout?: FrameAutoLayout;
+  clipContent?: boolean;
   parentFrameId?: string;
   layoutPosition?: ChildLayoutPosition;
   alignSelf?: ChildAlignSelf;
@@ -165,8 +261,18 @@ export interface StyleState {
   strokeWidth: number;
   strokeStyle: StrokeStyle;
   arrowHead: ArrowHead;
+  startArrowHead?: ArrowHead;
   connectorStyle: ConnectorStyle;
   opacity: number;
   radius: number;
   fontSize: number;
+  fontWeight?: FontWeight;
+  fontStyle?: FontStyle;
+  textDecoration?: TextDecoration;
+  textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
+  lineHeight?: number;
+  calloutTail?: CalloutTail;
+  stickyVariant?: StickyVariant;
+  textColor?: string;
 }

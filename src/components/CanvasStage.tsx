@@ -2,18 +2,25 @@ import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffe
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
-import { getBounds, hitTestElement, indexConnectorAnchors, isEditableText, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
-import { drawElement, type DrawingContext } from '../utils/renderer';
+import { createDefaultTableData, NOTE_PRESET_BY_ID, STAMP_PRESET_BY_ID, tableDataToText } from '../data/notes';
+import { getStickerDataUri } from '../data/stickers';
+import { getAnchorPoint, getBounds, getConnectorMidpoint, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
+import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
-import { cloneElement, cloneLayoutDraft, detachFromFrame, nudgeElements } from '../utils/boardElements';
-import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
-import { HAND_FONTS, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
+import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
+import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
+import { computeInitialImageSize, copyImageToClipboard, downloadImageSrc } from '../utils/imageProcessing';
+import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type ImageCrop, type Point, type StickyVariant, type WireframeTheme } from '../types/canvas';
+import { getContrastTextColor } from '../theme/tokens';
+import { getElementTextSlots, hitTestTextSlot, type TextSlot } from '../utils/inlineTextSlots';
+import { resolveWireframePalette } from '../theme/wireframeTheme';
 
 export interface CanvasStageHandle {
   center: () => Point;
   centerOn: (point: Point) => void;
+  screenToWorld: (sx: number, sy: number) => Point;
   fitContent: () => void;
   zoomBy: (factor: number) => void;
   editText: (element: CanvasElement, returnFocus: HTMLElement | null) => void;
@@ -30,6 +37,8 @@ interface CanvasStageProps {
   onViewportChange: (camera: Camera) => void;
   removeElements: (ids: Set<string>) => number;
   elementLabel: (element: CanvasElement) => string;
+  onReplaceImage?: (elementId: string) => void;
+  onMediaToast?: (message: string) => void;
 }
 
 const directionKeys: Record<string, [number, number]> = {
@@ -102,16 +111,221 @@ function isDarkColor(hex: string): boolean {
 }
 
 
-export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel }: CanvasStageProps) {
-  const { activePageId, elements, selectedIds, theme, gridMode, pageBackground, sketchMode, canvasFont } = useBoardStore(useShallow((state) => ({
+function ImageCropOverlay({ element, isDark, onDone }: { element: CanvasElement; isDark: boolean; onDone: () => void }) {
+  const camera = useBoardStore((s) => s.camera);
+  const initialCrop: ImageCrop = element.imageCrop ?? { x: 0, y: 0, w: 1, h: 1 };
+  const [draftCrop, setDraftCrop] = useState<ImageCrop>(initialCrop);
+  const dragRef = useRef<{ handle: string; startX: number; startY: number; orig: ImageCrop } | null>(null);
+
+  useEffect(() => {
+    setDraftCrop(element.imageCrop ?? { x: 0, y: 0, w: 1, h: 1 });
+  }, [element.id, element.imageCrop]);
+
+  const commitCrop = useCallback((crop: ImageCrop | undefined, close = false) => {
+    const st = useBoardStore.getState();
+    const isFull = !crop || (crop.x <= 0.005 && crop.y <= 0.005 && crop.w >= 0.995 && crop.h >= 0.995);
+    const nextCrop = isFull ? undefined : crop;
+    st.setElements(
+      st.elements.map((el) => (el.id === element.id ? { ...el, imageCrop: nextCrop } : el)),
+      true,
+    );
+    if (close) onDone();
+  }, [element.id, onDone]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitCrop(draftCrop, true);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [commitCrop, draftCrop]);
+
+  const b = getBounds(element);
+  const tl = worldToScreen(b.x, b.y, camera);
+  const br = worldToScreen(b.x + b.w, b.y + b.h, camera);
+  const boxW = Math.max(16, br.x - tl.x);
+  const boxH = Math.max(16, br.y - tl.y);
+
+  const cropLeft = tl.x + draftCrop.x * boxW;
+  const cropTop = tl.y + draftCrop.y * boxH;
+  const cropW = Math.max(12, draftCrop.w * boxW);
+  const cropH = Math.max(12, draftCrop.h * boxH);
+
+  const startDrag = (handle: string, e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragRef.current = { handle, startX: e.clientX, startY: e.clientY, orig: { ...draftCrop } };
+  };
+
+  const onMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const dx = (e.clientX - d.startX) / boxW;
+    const dy = (e.clientY - d.startY) / boxH;
+    const minSize = 0.08;
+    let { x, y, w, h } = d.orig;
+    const right = x + w;
+    const bottom = y + h;
+    if (d.handle === 'move') {
+      x = Math.max(0, Math.min(1 - w, x + dx));
+      y = Math.max(0, Math.min(1 - h, y + dy));
+    } else {
+      if (d.handle.includes('w')) {
+        x = Math.max(0, Math.min(right - minSize, x + dx));
+        w = right - x;
+      }
+      if (d.handle.includes('e')) {
+        w = Math.max(minSize, Math.min(1 - x, w + dx));
+      }
+      if (d.handle.includes('n')) {
+        y = Math.max(0, Math.min(bottom - minSize, y + dy));
+        h = bottom - y;
+      }
+      if (d.handle.includes('s')) {
+        h = Math.max(minSize, Math.min(1 - y, h + dy));
+      }
+    }
+    const next: ImageCrop = {
+      x: Math.round(x * 1000) / 1000,
+      y: Math.round(y * 1000) / 1000,
+      w: Math.round(w * 1000) / 1000,
+      h: Math.round(h * 1000) / 1000,
+    };
+    setDraftCrop(next);
+  };
+
+  const onUp = (e: React.PointerEvent) => {
+    if (!dragRef.current) return;
+    e.stopPropagation();
+    dragRef.current = null;
+    commitCrop(draftCrop, false);
+  };
+
+  const applyAspectPreset = (targetRatio: number | null) => {
+    if (!targetRatio) {
+      const full = { x: 0, y: 0, w: 1, h: 1 };
+      setDraftCrop(full);
+      commitCrop(undefined, false);
+      return;
+    }
+    const natW = element.imageNaturalWidth || element.w || 1;
+    const natH = element.imageNaturalHeight || element.h || 1;
+    const natRatio = natW / Math.max(1, natH);
+    let cw = 1;
+    let ch = 1;
+    if (natRatio > targetRatio) {
+      cw = targetRatio / natRatio;
+    } else {
+      ch = natRatio / targetRatio;
+    }
+    const next: ImageCrop = {
+      x: Math.round(((1 - cw) / 2) * 1000) / 1000,
+      y: Math.round(((1 - ch) / 2) * 1000) / 1000,
+      w: Math.round(cw * 1000) / 1000,
+      h: Math.round(ch * 1000) / 1000,
+    };
+    setDraftCrop(next);
+    commitCrop(next, false);
+  };
+
+  const handles: { id: string; left: number; top: number; cursor: string }[] = [
+    { id: 'nw', left: cropLeft, top: cropTop, cursor: 'nwse-resize' },
+    { id: 'n', left: cropLeft + cropW / 2, top: cropTop, cursor: 'ns-resize' },
+    { id: 'ne', left: cropLeft + cropW, top: cropTop, cursor: 'nesw-resize' },
+    { id: 'e', left: cropLeft + cropW, top: cropTop + cropH / 2, cursor: 'ew-resize' },
+    { id: 'se', left: cropLeft + cropW, top: cropTop + cropH, cursor: 'nwse-resize' },
+    { id: 's', left: cropLeft + cropW / 2, top: cropTop + cropH, cursor: 'ns-resize' },
+    { id: 'sw', left: cropLeft, top: cropTop + cropH, cursor: 'nesw-resize' },
+    { id: 'w', left: cropLeft, top: cropTop + cropH / 2, cursor: 'ew-resize' },
+  ];
+
+  const barTop = Math.max(12, tl.y - 46);
+  const barLeft = Math.max(12, Math.min(window.innerWidth - 340, tl.x + boxW / 2 - 165));
+  const btnCls = `cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${isDark ? 'text-slate-200 hover:bg-[#2e2d39]' : 'text-slate-700 hover:bg-slate-100'}`;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 select-none"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) commitCrop(draftCrop, true);
+      }}
+    >
+      {/* Dimmed area inside element outside crop box */}
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: tl.y, width: boxW, height: Math.max(0, cropTop - tl.y) }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: cropTop + cropH, width: boxW, height: Math.max(0, br.y - (cropTop + cropH)) }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: cropTop, width: Math.max(0, cropLeft - tl.x), height: cropH }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: cropLeft + cropW, top: cropTop, width: Math.max(0, br.x - (cropLeft + cropW)), height: cropH }} />
+
+      {/* Draggable crop frame with rule-of-thirds grid */}
+      <div
+        style={{ left: cropLeft, top: cropTop, width: cropW, height: cropH }}
+        onPointerDown={(e) => startDrag('move', e)}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        className="fixed cursor-move border-2 border-[#6965db] shadow-[0_0_0_1px_rgba(255,255,255,0.65)]"
+      >
+        <div className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/50" />
+      </div>
+
+      {/* 8 crop handles */}
+      {handles.map((h) => (
+        <div
+          key={h.id}
+          style={{ left: h.left - 6, top: h.top - 6, cursor: h.cursor }}
+          onPointerDown={(e) => startDrag(h.id, e)}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          className="fixed h-3 w-3 rounded-[3px] border-2 border-[#6965db] bg-white shadow"
+        />
+      ))}
+
+      {/* Floating crop toolbar */}
+      <div
+        style={{ left: barLeft, top: barTop }}
+        onPointerDown={(e) => e.stopPropagation()}
+        className={`fixed flex items-center gap-1 rounded-xl border px-2 py-1 shadow-xl ${isDark ? 'border-[#34343f] bg-[#232329] text-slate-100' : 'border-[#e6e6ef] bg-white text-slate-800'}`}
+      >
+        <span className="px-1 text-[11px] font-semibold text-[#6965db]">Crop</span>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(null)}>Free</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(1)}>1:1</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(16 / 9)}>16:9</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(4 / 3)}>4:3</button>
+        <div className={`mx-0.5 h-4 w-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(null)}>Reset</button>
+        <button
+          type="button"
+          className="cursor-pointer rounded-md bg-[#6965db] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5b57cf]"
+          onClick={() => commitCrop(draftCrop, true)}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel, onReplaceImage, onMediaToast }: CanvasStageProps) {
+  const { activePageId, elements, selectedIds, theme, wireframeTheme, gridMode, pageBackground, sketchMode, canvasFont, croppingElementId, setCroppingElementId } = useBoardStore(useShallow((state) => ({
     activePageId: state.activePageId,
     elements: state.elements,
     selectedIds: state.selectedIds,
     theme: state.theme,
+    wireframeTheme: state.wireframeTheme,
     gridMode: state.gridMode,
     pageBackground: state.pageBackground,
     sketchMode: state.sketchMode,
     canvasFont: state.canvasFont,
+    croppingElementId: state.croppingElementId,
+    setCroppingElementId: state.setCroppingElementId,
   })));
   const activeFontFamily = useMemo(
     () => HAND_FONTS.find((font) => font.id === canvasFont)?.family || HAND_FONTS[0].family,
@@ -142,6 +356,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       }, 0);
     };
     const unsubscribe = useBoardStore.subscribe((state, previous) => {
+      if (state.tool !== previous.tool) requestPaintRef.current?.('scene');
       if (state.tool !== previous.tool || state.elements !== previous.elements) queue(state);
     });
     queue(useBoardStore.getState());
@@ -151,6 +366,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     };
   }, [anchorsFor]);
   const sketchRef = useRef(sketchMode);
+  const wfThemeRef = useRef<WireframeTheme>(wireframeTheme);
   const fastRenderRef = useRef(false);
 
   // Hot-path mutable refs — mutated directly during pointermove/wheel/pinch with ZERO React re-renders
@@ -170,7 +386,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   const markInkDirty = useCallback(() => requestPaintRef.current?.('ink'), []);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editText, setEditText] = useState('');
-  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null } | null>(null);
+  const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
+  const spacePanRef = useRef(false);
+  const [spacePanning, setSpacePanning] = useState(false);
+  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null; tableCell?: { row: number; col: number }; textSlot?: TextSlot } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pointerTypeRef = useRef<string | null>(null);
   const pinchRef = useRef<any>(null);
@@ -246,6 +465,36 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       fonts.removeEventListener('loadingdone', markDirty);
     };
   }, [markDirty]);
+
+  useEffect(() => {
+    const onSpaceDown = (e: KeyboardEvent) => {
+      if (e.code !== 'Space' || e.ctrlKey || e.metaKey || e.altKey) return;
+      const target = e.target instanceof HTMLElement ? e.target : null;
+      if (editingRef.current || target?.isContentEditable || target?.closest('input, textarea, select, button, [role="dialog"], [role="alertdialog"]')) return;
+      e.preventDefault();
+      if (!spacePanRef.current) {
+        spacePanRef.current = true;
+        setSpacePanning(true);
+      }
+    };
+    const releaseSpace = () => {
+      if (spacePanRef.current) {
+        spacePanRef.current = false;
+        setSpacePanning(false);
+      }
+    };
+    const onSpaceUp = (e: KeyboardEvent) => {
+      if (e.code === 'Space') releaseSpace();
+    };
+    window.addEventListener('keydown', onSpaceDown);
+    window.addEventListener('keyup', onSpaceUp);
+    window.addEventListener('blur', releaseSpace);
+    return () => {
+      window.removeEventListener('keydown', onSpaceDown);
+      window.removeEventListener('keyup', onSpaceUp);
+      window.removeEventListener('blur', releaseSpace);
+    };
+  }, []);
 
   useEffect(() => {
     const syncPendingCamera = () => {
@@ -369,6 +618,32 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     return null;
   };
 
+  const canQuickConnect = (el: CanvasElement) =>
+    !el.locked && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(el.type);
+
+  const getQuickConnectScreenHandles = (el: CanvasElement, cam = camRef.current): { side: AnchorSide; sx: number; sy: number }[] => {
+    const b = getBounds(el);
+    const tl = worldToScreen(b.x, b.y, cam);
+    const br = worldToScreen(b.x + b.w, b.y + b.h, cam);
+    const cx = (tl.x + br.x) / 2;
+    const cy = (tl.y + br.y) / 2;
+    const gap = 26;
+    return [
+      { side: 'top', sx: cx, sy: tl.y - gap },
+      { side: 'right', sx: br.x + gap, sy: cy },
+      { side: 'bottom', sx: cx, sy: br.y + gap },
+      { side: 'left', sx: tl.x - gap, sy: cy },
+    ];
+  };
+
+  const hitQuickConnect = (el: CanvasElement, sx: number, sy: number): AnchorSide | null => {
+    if (!canQuickConnect(el)) return null;
+    for (const h of getQuickConnectScreenHandles(el)) {
+      if (Math.hypot(sx - h.sx, sy - h.sy) <= 11) return h.side;
+    }
+    return null;
+  };
+
   // Keep pointer state synchronized before the canvas becomes interactive.
   useLayoutEffect(() => {
     const base = gestureBaseRef.current;
@@ -390,13 +665,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     selRef.current = selectedIds;
     themeRef.current = theme;
     sketchRef.current = sketchMode;
+    wfThemeRef.current = wireframeTheme;
     gridRef.current = gridMode;
     bgRef.current = pageBackground;
     fontRef.current = activeFontFamily;
     editingRef.current = editingId;
     markDirty();
     updateZoomPreview(camRef.current.zoom);
-  }, [activePageId, elements, selectedIds, theme, sketchMode, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
+  }, [activePageId, elements, selectedIds, theme, sketchMode, wireframeTheme, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
 
   // Camera movement updates the canvas without subscribing the editor chrome
   // to the camera object. The zoom readout selects only the rounded percent.
@@ -416,7 +692,11 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const inkCanvas = inkCanvasRef.current;
     const inkContext = inkCanvas?.getContext('2d');
     if (!native || !inkCanvas || !inkContext) return;
-    const renderOptions = { sketchMode: false, fastRender: false };
+    const renderOptions: { sketchMode: boolean; fastRender: boolean; wireframeTheme: WireframeTheme } = {
+      sketchMode: false,
+      fastRender: false,
+      wireframeTheme: wfThemeRef.current,
+    };
     const ctx: CanvasRenderingContext2D & DrawingContext = Object.assign(native, { renderOptions });
     let mounted = true;
     let loadingMidFi = false;
@@ -459,6 +739,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const render = () => {
       renderOptions.sketchMode = sketchRef.current;
       renderOptions.fastRender = fastRenderRef.current;
+      renderOptions.wireframeTheme = wfThemeRef.current;
       const cam = camRef.current;
       if (cam !== lastViewport) {
         lastViewport = cam;
@@ -470,6 +751,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const curGrid = gridRef.current;
       const curBg = bgRef.current || (curTheme === 'dark' ? '#121215' : '#f8f9fa');
       const gridOnDark = isDarkColor(curBg);
+      const effectiveTheme = bgRef.current ? (gridOnDark ? 'dark' : 'light') : curTheme;
       const curFont = fontRef.current;
       const curEdit = editingRef.current;
       const interaction = interactRef.current;
@@ -479,7 +761,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         imageElements = committed;
         const sources = new Set<string>();
         for (const el of committed) {
-          if (el.type === 'image' && el.imageSrc && !el.hidden) sources.add(el.imageSrc);
+          if (el.hidden) continue;
+          if ((el.type === 'image' || el.type === 'embed') && el.imageSrc) sources.add(el.imageSrc);
+          else if (el.type === 'stamp') sources.add(getStickerDataUri(el.stampKind));
         }
         images.retainSources(sources);
       }
@@ -539,10 +823,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
       }
 
-      // Draw only elements inside the visible viewport (viewport culling)
+      const renderById = new Map<string, CanvasElement>();
+      for (let i = 0; i < els.length; i++) renderById.set(els[i].id, els[i]);
+
+      // Draw only elements inside the visible viewport (viewport culling) with multi-level Frame clipping
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
-        if (el.hidden || el.containerOnly || erased?.has(el.id)) continue;
+        if (el.containerOnly || erased?.has(el.id) || isEffectivelyHidden(el, renderById)) continue;
         const useCache = cacheMode === 'committed' || (cacheMode === 'move' && !interaction.move.mutable.has(el.id)) ||
           (cacheMode === 'shape' && el.id !== interaction.id);
         let b = useCache ? boundsCache.get(el) : undefined;
@@ -552,7 +839,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
         if (b.x + b.w < viewMinX || b.x > viewMaxX || b.y + b.h < viewMinY || b.y > viewMaxY) continue;
         if (el.type.startsWith('wf-mf-')) loadMidFi();
-        drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
+        const clipChain = el.parentFrameId ? getAncestorClipChain(el, renderById) : [];
+        if (clipChain.length > 0) {
+          ctx.save();
+          for (const clipFrame of clipChain) {
+            roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
+            ctx.clip();
+          }
+        }
+        drawElement(ctx, el, curEdit, effectiveTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
+        if (clipChain.length > 0) ctx.restore();
       }
       ctx.restore();
 
@@ -590,19 +886,40 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           ctx.strokeRect(tl.x - 3, tl.y - 3, br.x - tl.x + 6, br.y - tl.y + 6);
           ctx.setLineDash([]);
           if (sel.length === 1 && !el.locked && !['pen', 'pen-arrow', 'highlighter'].includes(el.type)) {
-            getHandles(el).forEach((h) => {
-              const sp = worldToScreen(h.x, h.y, cam);
-              const ox = h.id.includes('w') ? -3 : h.id.includes('e') ? 3 : 0;
-              const oy = h.id.includes('n') ? -3 : h.id.includes('s') ? 3 : 0;
-              const hs = h.id.length === 2 ? 10 : 8;
-              ctx.fillStyle = '#ffffff';
-              ctx.strokeStyle = '#4f46e5';
-              ctx.lineWidth = 2;
-              ctx.beginPath();
-              ctx.roundRect(sp.x + ox - hs / 2, sp.y + oy - hs / 2, hs, hs, 3);
-              ctx.fill();
-              ctx.stroke();
-            });
+            if (el.type !== 'pin') {
+              getHandles(el).forEach((h) => {
+                const sp = worldToScreen(h.x, h.y, cam);
+                const ox = h.id.includes('w') ? -3 : h.id.includes('e') ? 3 : 0;
+                const oy = h.id.includes('n') ? -3 : h.id.includes('s') ? 3 : 0;
+                const hs = h.id.length === 2 ? 10 : 8;
+                ctx.fillStyle = '#ffffff';
+                ctx.strokeStyle = '#4f46e5';
+                ctx.lineWidth = 2;
+                ctx.beginPath();
+                ctx.roundRect(sp.x + ox - hs / 2, sp.y + oy - hs / 2, hs, hs, 3);
+                ctx.fill();
+                ctx.stroke();
+              });
+            }
+            if (canQuickConnect(el) && useBoardStore.getState().tool === 'select') {
+              getQuickConnectScreenHandles(el, cam).forEach(({ sx, sy }) => {
+                ctx.beginPath();
+                ctx.arc(sx, sy, 6, 0, Math.PI * 2);
+                ctx.fillStyle = themeRef.current === 'dark' ? '#232329' : '#ffffff';
+                ctx.fill();
+                ctx.strokeStyle = '#6366f1';
+                ctx.lineWidth = 1.6;
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(sx - 2.6, sy);
+                ctx.lineTo(sx + 2.6, sy);
+                ctx.moveTo(sx, sy - 2.6);
+                ctx.lineTo(sx, sy + 2.6);
+                ctx.strokeStyle = '#6366f1';
+                ctx.lineWidth = 1.4;
+                ctx.stroke();
+              });
+            }
           }
         }
 
@@ -688,21 +1005,38 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           ctx.fill();
           ctx.stroke();
           ctx.setLineDash([]);
-          // Insertion bar
-          const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
-          const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
-          ctx.strokeStyle = '#6965db';
-          ctx.lineWidth = 3;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p2.x, p2.y);
-          ctx.stroke();
-          ctx.fillStyle = '#6965db';
-          ctx.beginPath();
-          ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
-          ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
-          ctx.fill();
+          if (dt.indicator) {
+            // Auto Layout insertion bar
+            const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
+            const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
+            ctx.strokeStyle = '#6965db';
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+            ctx.fillStyle = '#6965db';
+            ctx.beginPath();
+            ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
+            ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            // Freeform Frame drop badge
+            const badgeText = 'Drop inside frame';
+            ctx.font = '600 11px Inter, system-ui, sans-serif';
+            const bw = ctx.measureText(badgeText).width + 16;
+            const bx = (ftl.x + fbr.x) / 2 - bw / 2;
+            const by = ftl.y + 8;
+            ctx.fillStyle = '#6965db';
+            ctx.beginPath();
+            ctx.roundRect(bx, by, bw, 20, 6);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, bx + bw / 2, by + 10.5);
+          }
           ctx.restore();
         }
       }
@@ -759,7 +1093,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         inkContext.save();
         inkContext.translate(camera.x, camera.y);
         inkContext.scale(camera.zoom, camera.zoom);
-        drawElement(inkContext, ink, null, themeRef.current, fontRef.current, undefined, {
+        const inkTheme = bgRef.current ? (isDarkColor(bgRef.current) ? 'dark' : 'light') : themeRef.current;
+        drawElement(inkContext, ink, null, inkTheme, fontRef.current, undefined, {
           bounds: { x: ink.x, y: ink.y, w: ink.w, h: ink.h },
         });
         inkContext.restore();
@@ -799,36 +1134,132 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     };
   }, [markDirty, onViewportChange]);
 
-  const startEdit = (el: CanvasElement, isNew = false, returnFocus: HTMLElement | null = canvasRef.current) => {
+  const startEdit = (
+    el: CanvasElement,
+    isNew = false,
+    returnFocus: HTMLElement | null = canvasRef.current,
+    tableCell?: { row: number; col: number },
+    textSlot?: TextSlot,
+  ) => {
     if (el.locked) return;
-    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus };
-    setEditingId(el.id);
-    setEditText(el.text || '');
+    const cell = el.type === 'table' ? (tableCell ?? { row: 0, col: 0 }) : undefined;
+    const slot = !cell && !isNew ? (textSlot ?? getElementTextSlots(el)[0]) : undefined;
+    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus, tableCell: cell, textSlot: slot };
+    setEditingId(cell ? `${el.id}:${cell.row}:${cell.col}` : slot ? `${el.id}::${slot.key}` : el.id);
+    if (cell) {
+      const td = el.tableData?.rows?.length ? el.tableData : createDefaultTableData('basic');
+      setEditText(td.rows[cell.row]?.[cell.col] ?? '');
+    } else if (slot) {
+      setEditText(slot.value);
+    } else {
+      setEditText(el.text || '');
+    }
   };
 
-  const finishEdit = (commit: boolean, restoreFocus = false) => {
+  const finishEdit = (commit: boolean, restoreFocus = false, advanceStep?: 1 | -1) => {
     const session = textSessionRef.current;
     if (!session) return;
     textSessionRef.current = null;
     setEditingId(null);
-    if (restoreFocus) requestAnimationFrame(() => {
+    if (restoreFocus && !advanceStep) requestAnimationFrame(() => {
       (session.returnFocus?.isConnected ? session.returnFocus : canvasRef.current)?.focus();
     });
     const current = useBoardStore.getState();
-    if (!commit || session.pageId !== current.activePageId) return;
-    const updated = { ...session.element, text: editText };
+    const keepNewSticky = !commit && session.isNew && (session.element.type === 'sticky' || session.element.type === 'pin');
+    if ((!commit && !keepNewSticky) || session.pageId !== current.activePageId) return;
+
+    if (session.tableCell && session.element.type === 'table') {
+      const baseTd = session.element.tableData?.rows?.length ? session.element.tableData : createDefaultTableData('basic');
+      const rows = baseTd.rows.map((r) => [...r]);
+      const { row, col } = session.tableCell;
+      if (rows[row] && col < rows[row].length) rows[row][col] = editText;
+      const nextTd = { ...baseTd, rows };
+      const nextText = tableDataToText(nextTd);
+      const nextEls = current.elements.map((el) =>
+        el.id === session.element.id && !el.locked ? { ...el, tableData: nextTd, text: nextText } : el
+      );
+      current.setElements(nextEls, true);
+      if (advanceStep) {
+        const updatedEl = nextEls.find((el) => el.id === session.element.id);
+        const rowCount = rows.length;
+        const colCount = rows[0]?.length || 1;
+        const linear = row * colCount + col + advanceStep;
+        if (updatedEl && linear >= 0 && linear < rowCount * colCount) {
+          const nr = Math.floor(linear / colCount);
+          const nc = linear % colCount;
+          requestAnimationFrame(() => startEdit(updatedEl, false, session.returnFocus, { row: nr, col: nc }));
+        }
+      }
+      return;
+    }
+
+    if (session.textSlot) {
+      const nextText = session.textSlot.apply(editText);
+      const nextEls = current.elements.map((el) =>
+        el.id === session.element.id && !el.locked ? { ...el, text: nextText } : el
+      );
+      current.setElements(nextEls, true);
+      if (advanceStep) {
+        const updatedEl = nextEls.find((el) => el.id === session.element.id);
+        if (updatedEl) {
+          const nextSlots = getElementTextSlots(updatedEl);
+          if (nextSlots.length > 0) {
+            const curIdx = nextSlots.findIndex((s) => s.key === session.textSlot?.key);
+            const baseIdx = curIdx >= 0 ? curIdx : 0;
+            const nextSlot = nextSlots[(baseIdx + advanceStep + nextSlots.length) % nextSlots.length];
+            requestAnimationFrame(() => startEdit(updatedEl, false, session.returnFocus, undefined, nextSlot));
+          }
+        }
+      }
+      return;
+    }
+
+    let nextH = session.element.h;
+    if (session.element.type === 'text' || session.element.type === 'sticky') {
+      const ctx = canvasRef.current?.getContext('2d');
+      if (ctx) {
+        const fsz = session.element.fontSize || (session.element.type === 'sticky' ? 14 : 18);
+        const lh = fsz * (session.element.lineHeight || (session.element.type === 'sticky' ? 1.35 : 1.28));
+        const fam = session.element.fontFamily || activeFontFamily;
+        const fw = session.element.fontWeight === 'bold' ? '700' : '500';
+        const fs = session.element.fontStyle === 'italic' ? 'italic ' : '';
+        ctx.save();
+        ctx.font = `${fs}${fw} ${fsz}px ${fam}`;
+        const padX = session.element.type === 'sticky' ? 28 : 4;
+        const padY = session.element.type === 'sticky' ? 28 : 8;
+        const lines = wrapTextLines(ctx, editText, Math.max(40, Math.abs(session.element.w) - padX));
+        ctx.restore();
+        const neededH = Math.ceil(lines.length * lh + padY);
+        if (neededH > nextH) nextH = neededH;
+      }
+    }
+    const updated = { ...session.element, text: editText, h: nextH };
     if (session.isNew) {
-      current.setElements([...current.elements, updated], true);
+      const byId = new Map(current.elements.map((e) => [e.id, e]));
+      const ub = getBounds(updated);
+      const ucx = ub.x + ub.w / 2;
+      const ucy = ub.y + ub.h / 2;
+      const targetFrame = [...current.elements].reverse().find((el) => {
+        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+        const fb = getBounds(el);
+        return ucx >= fb.x && ucx <= fb.x + fb.w && ucy >= fb.y && ucy <= fb.y + fb.h;
+      });
+      if (targetFrame) updated.parentFrameId = targetFrame.id;
+      const next = cloneLayoutDraft([...current.elements, updated]);
+      enforceFrameZOrder(next);
+      if (targetFrame) applyAutoLayout(next);
+      current.setElements(next, true);
       current.setSelectedIds([updated.id]);
       current.setTool('select');
     } else {
       current.setElements(current.elements.map((el) =>
-        el.id === updated.id && !el.locked ? { ...el, text: editText } : el
+        el.id === updated.id && !el.locked ? { ...el, text: editText, h: nextH } : el
       ), true);
     }
   };
 
   const onPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
+    if (contextMenu) setContextMenu(null);
     if (e.button !== 0 && e.button !== 1) return;
     const activeType = pointerTypeRef.current;
     const penTakesOver = activeType === 'touch' && e.pointerType === 'pen';
@@ -892,7 +1323,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const wx = snapVal(w.x, store.snapToGrid);
     const wy = snapVal(w.y, store.snapToGrid);
 
-    if (store.tool === 'hand' || e.button === 1 || (e.pointerType === 'touch' && store.penOnlyDrawing)) {
+    if (store.tool === 'hand' || spacePanRef.current || e.button === 1 || (e.pointerType === 'touch' && store.penOnlyDrawing)) {
       interactRef.current = { type: 'pan', sx: pt.x, sy: pt.y, cam: { ...camRef.current } };
       return;
     }
@@ -907,11 +1338,41 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       if (store.selectedIds.length === 1) {
         const single = store.elements.find((e) => e.id === store.selectedIds[0]);
         if (single && !single.locked && !['pen', 'pen-arrow', 'highlighter'].includes(single.type)) {
-          const handle = hitHandle(single, pt.x, pt.y);
-          if (handle) {
-            const connector = single.type === 'line' || single.type === 'arrow';
-            interactRef.current = { type: 'resize', id: single.id, handle, orig: single, start: pt, connector };
+          const qcSide = hitQuickConnect(single, pt.x, pt.y);
+          if (qcSide) {
+            const anchorPt = getAnchorPoint(single, qcSide);
+            const findAnchor = (point: Point, radius: number) => anchorsFor(store.elements)(point, radius);
+            const arrowEl = makeEl('arrow', {
+              x: anchorPt.x,
+              y: anchorPt.y,
+              w: 0,
+              h: 0,
+              x2: anchorPt.x,
+              y2: anchorPt.y,
+              ...store.style,
+              arrowHead: store.style.arrowHead === 'none' ? 'arrow' : store.style.arrowHead,
+              startBind: { id: single.id, anchor: qcSide },
+            });
+            elsRef.current = [...store.elements, arrowEl];
+            markDirty();
+            interactRef.current = {
+              type: 'draw',
+              id: arrowEl.id,
+              element: arrowEl,
+              sw: anchorPt,
+              connector: true,
+              findAnchor,
+              quickConnect: true,
+            };
             return;
+          }
+          if (single.type !== 'pin') {
+            const handle = hitHandle(single, pt.x, pt.y);
+            if (handle) {
+              const connector = single.type === 'line' || single.type === 'arrow';
+              interactRef.current = { type: 'resize', id: single.id, handle, orig: single, start: pt, connector };
+              return;
+            }
           }
         }
       } else if (store.selectedIds.length >= 2) {
@@ -936,7 +1397,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           }
         }
         if (hit.locked) return;
-        interactRef.current = { type: 'move', sw: w, selectedIds: useBoardStore.getState().selectedIds };
+        interactRef.current = { type: 'move', sw: w, selectedIds: useBoardStore.getState().selectedIds, altClone: e.altKey };
       } else {
         store.setSelectedIds([]);
         interactRef.current = { type: 'marquee', sx: pt.x, sy: pt.y };
@@ -950,13 +1411,39 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       markDirty();
       return;
     }
+    if (store.tool === 'pin') {
+      const maxPin = store.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+      const el = makeEl('pin', {
+        x: wx - 14,
+        y: wy - 14,
+        w: 28,
+        h: 28,
+        stroke: '#ffffff',
+        fill: '#4f46e5',
+        fontSize: 12,
+        pinNumber: maxPin + 1,
+        text: '',
+      });
+      interactRef.current = { type: 'create-text', element: el };
+      return;
+    }
     if (store.tool === 'text' || store.tool === 'sticky') {
+      const isStickyTool = store.tool === 'sticky';
+      const stickyVariant = store.style.stickyVariant || 'classic';
+      const stickyFill = store.style.fill && store.style.fill !== 'transparent' ? store.style.fill : '#fef08a';
       const el = makeEl(store.tool, {
-        x: wx - (store.tool === 'sticky' ? 85 : 0),
-        y: wy - (store.tool === 'sticky' ? 75 : 0),
-        w: 170, h: store.tool === 'sticky' ? 150 : 40,
-        stroke: store.style.stroke, fill: store.tool === 'sticky' ? '#fef08a' : 'transparent',
-        fontSize: store.style.fontSize, text: '',
+        x: wx - (isStickyTool ? 92 : 0),
+        y: wy - (isStickyTool ? 82 : 0),
+        w: isStickyTool ? 184 : 170,
+        h: isStickyTool ? 164 : 40,
+        stroke: isStickyTool ? 'transparent' : store.style.stroke,
+        fill: isStickyTool ? stickyFill : 'transparent',
+        radius: isStickyTool ? (stickyVariant === 'taped' || stickyVariant === 'pinned' ? 4 : 10) : store.style.radius,
+        ...(isStickyTool ? { stickyVariant } : {}),
+        fontSize: isStickyTool ? Math.min(20, store.style.fontSize || 14) : store.style.fontSize,
+        fontWeight: store.style.fontWeight,
+        textAlign: store.style.textAlign,
+        text: '',
       });
       interactRef.current = { type: 'create-text', element: el };
       return;
@@ -965,7 +1452,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const el = makeEl(store.tool, {
         x: w.x, y: w.y, w: 1, h: 1, points: [{ x: w.x, y: w.y }],
         ...store.style,
-        ...(store.tool === 'pen-arrow' ? { arrowHead: 'arrow' } : {}),
+        arrowHead: store.tool === 'pen-arrow'
+          ? (store.style.arrowHead === 'none' ? 'arrow' : store.style.arrowHead)
+          : 'none',
         stroke: store.tool === 'highlighter' && store.style.stroke === '#0f172a' ? '#facc15' : store.style.stroke,
       });
       inkRef.current = el;
@@ -983,11 +1472,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const sx = startSnap ? startSnap.x : wx;
     const sy = startSnap ? startSnap.y : wy;
     const frameCount = store.tool === 'frame' ? store.elements.filter((x) => x.type === 'frame').length + 1 : 0;
+    const defaultTable = store.tool === 'table' ? createDefaultTableData('basic') : undefined;
     const el = makeEl(store.tool, {
       x: sx, y: sy, w: 0, h: 0, x2: sx, y2: sy, ...store.style,
       ...(startSnap ? { startBind: startSnap.bind } : {}),
       ...(store.tool === 'line' ? { arrowHead: 'none' } : {}),
       ...(store.tool === 'frame' ? { text: `Frame ${frameCount}`, fill: 'transparent' } : {}),
+      ...(store.tool === 'swimlane' ? { text: 'Lane 1\nLane 2', swimlaneOrientation: 'horizontal', fill: 'transparent', stroke: '#94a3b8', strokeStyle: 'dashed', radius: 12 } : {}),
+      ...(store.tool === 'table' && defaultTable ? { tableData: defaultTable, text: tableDataToText(defaultTable), fill: 'transparent', stroke: '#94a3b8', radius: 8 } : {}),
     });
     elsRef.current = [...store.elements, el];
     markDirty();
@@ -1049,16 +1541,17 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       markDirty();
       return;
     }
+    const mods = { shift: e.shiftKey, alt: e.altKey };
     const it = interactRef.current;
     if (it?.type === 'move' || it?.type === 'resize' || it?.type === 'resize-group' || it?.connector) {
-      pendingMoveRef.current = () => applyPointerMove(pt);
+      pendingMoveRef.current = () => applyPointerMove(pt, mods);
       markDirty();
       return;
     }
-    applyPointerMove(pt);
+    applyPointerMove(pt, mods);
   };
 
-  const applyPointerMove = (pt: Point) => {
+  const applyPointerMove = (pt: Point, mods: { shift: boolean; alt: boolean } = { shift: false, alt: false }) => {
     const it = interactRef.current;
     if (!it) return;
     fastRenderRef.current = true;
@@ -1076,6 +1569,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       let dx = snapVal(w.x - it.sw.x, snap);
       let dy = snapVal(w.y - it.sw.y, snap);
       if (!it.move && w.x === it.sw.x && w.y === it.sw.y) return;
+      if (!it.move && it.altClone) {
+        const selSetInit = new Set<string>(it.selectedIds);
+        const selElsInit = elsRef.current.filter((el) => selSetInit.has(el.id) && !el.locked);
+        if (selElsInit.length > 0) {
+          const clones = duplicateElements(selElsInit, 0, elsRef.current);
+          const cloneIdSet = new Set(clones.map((c) => c.id));
+          const topCloneIds = clones.filter((c) => !c.parentFrameId || !cloneIdSet.has(c.parentFrameId)).map((c) => c.id);
+          elsRef.current = [...elsRef.current, ...clones];
+          it.selectedIds = topCloneIds.length > 0 ? topCloneIds : clones.map((c) => c.id);
+          it.clonedSelectionIds = it.selectedIds;
+          selRef.current = it.selectedIds;
+        }
+        it.altClone = false;
+      }
       const move: ReturnType<typeof prepareMove> = it.move ??= prepareMove(elsRef.current, it.selectedIds);
       const { draft: els, selSet, origMap, byId, connectors } = move;
       elsRef.current = els;
@@ -1109,13 +1616,45 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const el: CanvasElement = it.element;
       if (it.connector) {
         const endSnap = it.findAnchor(w, 22 / camRef.current.zoom);
-        el.x2 = endSnap?.x ?? wx;
-        el.y2 = endSnap?.y ?? wy;
-        el.endBind = endSnap?.bind;
-        snapAnchorRef.current = endSnap;
+        if (endSnap) {
+          el.x2 = endSnap.x;
+          el.y2 = endSnap.y;
+          el.endBind = endSnap.bind;
+          snapAnchorRef.current = endSnap;
+        } else if (mods.shift) {
+          const dx = wx - el.x;
+          const dy = wy - el.y;
+          const len = Math.hypot(dx, dy);
+          const angle = Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) * (Math.PI / 4);
+          el.x2 = Math.round(el.x + Math.cos(angle) * len);
+          el.y2 = Math.round(el.y + Math.sin(angle) * len);
+          el.endBind = undefined;
+          snapAnchorRef.current = null;
+        } else {
+          el.x2 = wx;
+          el.y2 = wy;
+          el.endBind = undefined;
+          snapAnchorRef.current = null;
+        }
       } else {
-        el.w = snapVal(w.x - it.sw.x, snap);
-        el.h = snapVal(w.y - it.sw.y, snap);
+        let dw = snapVal(w.x - it.sw.x, snap);
+        let dh = snapVal(w.y - it.sw.y, snap);
+        if (mods.shift) {
+          const side = Math.max(Math.abs(dw), Math.abs(dh));
+          dw = (dw < 0 ? -1 : 1) * side;
+          dh = (dh < 0 ? -1 : 1) * side;
+        }
+        if (mods.alt) {
+          el.x = it.sw.x - dw;
+          el.y = it.sw.y - dh;
+          el.w = dw * 2;
+          el.h = dh * 2;
+        } else {
+          el.x = it.sw.x;
+          el.y = it.sw.y;
+          el.w = dw;
+          el.h = dh;
+        }
       }
       markDirty();
     } else if (it.type === 'resize') {
@@ -1151,6 +1690,17 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           if (h.includes('s')) nh = Math.max(24, wy - o.y);
           if (h.includes('w')) { const right = o.x + o.w; nx = Math.min(right - 24, wx); nw = right - nx; }
           if (h.includes('n')) { const bot = o.y + o.h; ny = Math.min(bot - 24, wy); nh = bot - ny; }
+          const lockAspect = el.type === 'image' ? !mods.shift : mods.shift;
+          if (lockAspect && h.length === 2 && o.w > 0 && o.h > 0) {
+            const ratio = o.w / o.h;
+            if (Math.abs(nw - o.w) >= Math.abs(nh - o.h)) {
+              nh = Math.max(24, Math.round(nw / ratio));
+              if (h.includes('n')) ny = o.y + o.h - nh;
+            } else {
+              nw = Math.max(24, Math.round(nh * ratio));
+              if (h.includes('w')) nx = o.x + o.w - nw;
+            }
+          }
           el.x = nx; el.y = ny; el.w = nw; el.h = nh;
           applyAutoLayout(elsRef.current);
         }
@@ -1231,7 +1781,21 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     cancelGesture(false);
     if (!base || base.pageId !== current.activePageId || base.elements !== current.elements) return;
     if (ink) {
-      current.setElements([...current.elements, ink], true);
+      const byId = new Map(current.elements.map((e) => [e.id, e]));
+      const ib = getBounds(ink);
+      const icx = ib.x + ib.w / 2;
+      const icy = ib.y + ib.h / 2;
+      const targetFrame = [...current.elements].reverse().find((el) => {
+        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+        const fb = getBounds(el);
+        return icx >= fb.x && icx <= fb.x + fb.w && icy >= fb.y && icy <= fb.y + fb.h;
+      });
+      if (targetFrame) ink.parentFrameId = targetFrame.id;
+      const next = [...current.elements, ink];
+      enforceFrameZOrder(next);
+      current.setElements(next, true);
+      current.setSelectedIds([ink.id]);
+      current.setTool('select');
       elsRef.current = useBoardStore.getState().elements;
       return;
     }
@@ -1251,6 +1815,37 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         } else {
           normalizeBox(element);
           if (element.w <= 0 || element.h <= 0) return;
+          committed = cloneLayoutDraft(committed, new Set([element.id]));
+          const drawnEl = committed.find((e) => e.id === element.id) ?? element;
+          if (drawnEl.type === 'swimlane') {
+            drawnEl.w = Math.max(360, drawnEl.w);
+            drawnEl.h = Math.max(220, drawnEl.h);
+            enforceFrameZOrder(committed);
+          } else if (drawnEl.type === 'frame') {
+            // Adopt loose elements enclosed by the newly drawn Frame and keep them in front of it
+            adoptFrameChildren(committed, drawnEl.id);
+            enforceFrameZOrder(committed);
+          } else {
+            if (drawnEl.type === 'table') {
+              drawnEl.w = Math.max(260, drawnEl.w);
+              drawnEl.h = Math.max(120, drawnEl.h);
+            }
+            const byId = new Map(committed.map((e) => [e.id, e]));
+            const eb = getBounds(drawnEl);
+            const ecx = eb.x + eb.w / 2;
+            const ecy = eb.y + eb.h / 2;
+            const targetFrame = [...committed].reverse().find((el) => {
+              if (el.id === drawnEl.id || el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+              const fb = getBounds(el);
+              return ecx >= fb.x && ecx <= fb.x + fb.w && ecy >= fb.y && ecy <= fb.y + fb.h;
+            });
+            if (targetFrame) {
+              drawnEl.parentFrameId = targetFrame.id;
+              if (targetFrame.autoLayout?.enabled) drawnEl.layoutPosition = 'flow';
+              enforceFrameZOrder(committed);
+              applyAutoLayout(committed);
+            }
+          }
         }
       }
       if (it?.type === 'move') {
@@ -1261,30 +1856,52 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         });
         if (activeDrop && topMovedIds.length > 0) {
           const moved = new Set(topMovedIds);
-          committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
+          if (activeDrop.kind === 'auto-layout') {
+            committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
+          } else {
+            // Drop into a regular freeform Frame: parent elements and keep them above the Frame in z-order
+            committed = cloneLayoutDraft(committed, moved);
+            for (const el of committed) {
+              if (!moved.has(el.id) || el.locked || el.id === activeDrop.frameId) continue;
+              if (el.type === 'line' || el.type === 'arrow') continue;
+              el.parentFrameId = activeDrop.frameId;
+              delete el.layoutPosition;
+            }
+            enforceFrameZOrder(committed);
+            applyAutoLayout(committed);
+          }
         } else {
-          // Detach children dragged outside their Auto Layout parent frame
+          // Detach children dragged outside ANY parent frame (regular or Auto Layout)
           let needsReflow = false;
+          let zOrderChanged = false;
           for (const id of topMovedIds) {
             const el = byId.get(id);
-            if (!el || !el.parentFrameId || el.layoutPosition === 'absolute') continue;
+            if (!el || !el.parentFrameId) continue;
             const parent = byId.get(el.parentFrameId);
-            if (!parent || !parent.autoLayout?.enabled) continue;
+            if (!parent) {
+              detachFromFrame(el);
+              zOrderChanged = true;
+              continue;
+            }
             const pb = getBounds(parent);
             const eb = getBounds(el);
             const cx = eb.x + eb.w / 2;
             const cy = eb.y + eb.h / 2;
             const pad = 16;
-            if (cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad) {
+            const outside = cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad;
+            if (outside) {
               detachFromFrame(el);
-              needsReflow = true;
-            } else {
+              zOrderChanged = true;
+              if (parent.autoLayout?.enabled) needsReflow = true;
+            } else if (parent.autoLayout?.enabled && el.layoutPosition !== 'absolute') {
               needsReflow = true;
             }
           }
-          if (needsReflow) {
+          if (needsReflow || zOrderChanged) {
             committed = cloneLayoutDraft(committed);
-            applyAutoLayout(committed);
+            enforceFrameZOrder(committed);
+            if (needsReflow) applyAutoLayout(committed);
+            else syncBoundConnectors(committed);
           } else {
             syncBoundConnectors(connectors, byId);
           }
@@ -1294,6 +1911,12 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         applyAutoLayout(committed);
       }
       useBoardStore.getState().setElements(committed, true);
+      if (it.type === 'move' && Array.isArray(it.clonedSelectionIds)) {
+        useBoardStore.getState().setSelectedIds(it.clonedSelectionIds);
+      } else if (it.type === 'draw') {
+        useBoardStore.getState().setSelectedIds([it.element.id]);
+        useBoardStore.getState().setTool('select');
+      }
       elsRef.current = useBoardStore.getState().elements;
       if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
         // Adding a connector does not change any eligible anchor.
@@ -1311,7 +1934,32 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   };
 
   const editingElement = textSessionRef.current?.element;
-  const editorAnchor = editingElement && worldToScreen(editingElement.x, editingElement.y, camRef.current);
+  const editingTableCell = textSessionRef.current?.tableCell;
+  const editingSlot = textSessionRef.current?.textSlot;
+  const editorAnchor = (() => {
+    if (!editingElement) return null;
+    if (editingSlot) {
+      return worldToScreen(editingSlot.x, editingSlot.y, camRef.current);
+    }
+    if (editingElement.type === 'table' && editingTableCell) {
+      const b = getBounds(editingElement);
+      const rows = editingElement.tableData?.rows?.length ? editingElement.tableData.rows : createDefaultTableData('basic').rows;
+      const rowCount = Math.max(1, rows.length);
+      const colCount = Math.max(1, rows[0]?.length || 1);
+      const cellW = b.w / colCount;
+      const cellH = b.h / rowCount;
+      return worldToScreen(b.x + editingTableCell.col * cellW, b.y + editingTableCell.row * cellH, camRef.current);
+    }
+    if (editingElement.type === 'arrow' || editingElement.type === 'line') {
+      const mid = getConnectorMidpoint(editingElement);
+      const sp = worldToScreen(mid.x, mid.y, camRef.current);
+      return { x: sp.x - 110, y: sp.y - 26 };
+    }
+    if (editingElement.type === 'pin') {
+      return worldToScreen(editingElement.x + editingElement.w + 8, editingElement.y - 4, camRef.current);
+    }
+    return worldToScreen(editingElement.x, editingElement.y, camRef.current);
+  })();
   const editorWidth = Math.min(288, window.innerWidth - 16);
 
   const onInterruptedPointer = (event: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1330,6 +1978,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
 
   useImperativeHandle(ref, () => ({
     center: () => screenToWorld(window.innerWidth / 2, window.innerHeight / 2, camRef.current),
+    screenToWorld: (sx: number, sy: number) => screenToWorld(sx, sy, camRef.current),
     fitContent,
     centerOn,
     zoomBy,
@@ -1339,6 +1988,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     cancelTransient: () => {
       cancelGesture();
       finishEdit(false);
+      useBoardStore.getState().setCroppingElementId(null);
       if (wheelSyncTimerRef.current !== null) window.clearTimeout(wheelSyncTimerRef.current);
       wheelSyncTimerRef.current = null;
       wheelPageRef.current = null;
@@ -1356,7 +2006,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         aria-label="Board canvas"
         aria-describedby="canvas-keyboard"
         tabIndex={0}
-        className="block h-full w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db]"
+        className={`block h-full w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db] ${spacePanning ? 'cursor-grab active:cursor-grabbing' : ''}`}
         onKeyDown={(e) => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
           if (e.key === 'Enter') {
@@ -1379,15 +2029,386 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             startEdit(selectedEl);
           }
         }}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          const store = useBoardStore.getState();
+          const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+          const hit = topmostElementAt(store.elements, w, camRef.current.zoom);
+          if (hit && !store.selectedIds.includes(hit.id)) {
+            if (hit.groupId) {
+              store.setSelectedIds(store.elements.filter((el) => el.groupId === hit.groupId).map((el) => el.id));
+            } else {
+              store.setSelectedIds([hit.id]);
+            }
+          }
+          setContextMenu({
+            x: Math.min(e.clientX, window.innerWidth - 200),
+            y: Math.min(e.clientY, window.innerHeight - 280),
+          });
+        }}
         onPointerDown={onPointerDown}
         onPointerMove={onPointerMove}
         onPointerUp={(event) => onPointerUp(event)}
         onPointerCancel={onInterruptedPointer}
         onLostPointerCapture={onInterruptedPointer}
+        onDragOver={(e) => {
+          if (
+            e.dataTransfer.types.includes('application/x-wireboard-wf') ||
+            e.dataTransfer.types.includes('application/x-wireboard-block') ||
+            e.dataTransfer.types.includes('application/x-wireboard-icon') ||
+            e.dataTransfer.types.includes('application/x-wireboard-shape') ||
+            e.dataTransfer.types.includes('application/x-wireboard-note') ||
+            e.dataTransfer.types.includes('application/x-wireboard-stamp') ||
+            e.dataTransfer.types.includes('application/x-wireboard-sticky-variant') ||
+            e.dataTransfer.types.includes('application/x-wireboard-media-asset')
+          ) {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = 'copy';
+          }
+        }}
+        onDrop={async (e) => {
+          const blockId = e.dataTransfer.getData('application/x-wireboard-block');
+          if (blockId) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            let element: CanvasElement | null = null;
+            if (blockId === 'table-basic' || blockId === 'table-matrix' || blockId === 'table-journey') {
+              const preset = blockId === 'table-matrix' ? 'matrix' : blockId === 'table-journey' ? 'journey' : 'basic';
+              const td = createDefaultTableData(preset);
+              const dw = preset === 'basic' ? 420 : 540;
+              const dh = preset === 'basic' ? 180 : 220;
+              element = makeEl('table', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', radius: 8, tableData: td, text: tableDataToText(td),
+              });
+            } else if (blockId === 'swimlane-h' || blockId === 'swimlane-v') {
+              const orientation = blockId === 'swimlane-v' ? 'vertical' : 'horizontal';
+              const dw = orientation === 'vertical' ? 760 : 840;
+              const dh = orientation === 'vertical' ? 480 : 440;
+              element = makeEl('swimlane', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', strokeStyle: 'dashed', radius: 12,
+                swimlaneOrientation: orientation,
+                text: orientation === 'vertical' ? 'Discovery\nDesign\nBuild' : 'User\nSystem',
+              });
+            } else if (blockId.startsWith('frame-')) {
+              const dims: Record<string, [number, number, string]> = {
+                'frame-mobile': [390, 844, 'Mobile'],
+                'frame-tablet': [768, 1024, 'Tablet'],
+                'frame-desktop': [1440, 900, 'Desktop'],
+                'frame-slide': [1280, 720, 'Slide'],
+              };
+              const [dw, dh, prefix] = dims[blockId] ?? [390, 844, 'Frame'];
+              const n = current.elements.filter((x) => x.type === 'frame').length + 1;
+              element = makeEl('frame', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', radius: 12, text: `${prefix} ${n}`,
+              });
+            } else if (blockId === 'pin') {
+              const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+              element = makeEl('pin', {
+                x: snapVal(Math.round(w.x - 14), current.snapToGrid),
+                y: snapVal(Math.round(w.y - 14), current.snapToGrid),
+                w: 28, h: 28, stroke: '#ffffff', fill: '#4f46e5', fontSize: 12, pinNumber: maxPin + 1, text: 'Spec note',
+              });
+            } else if (blockId === 'callout') {
+              element = makeEl('callout', {
+                x: snapVal(Math.round(w.x - 110), current.snapToGrid),
+                y: snapVal(Math.round(w.y - 48), current.snapToGrid),
+                w: 220, h: 96, stroke: current.style.stroke, fill: '#fef9c3', radius: 12, text: 'Callout note',
+              });
+            }
+            if (element) {
+              const next = [...current.elements, element];
+              enforceFrameZOrder(next);
+              current.setElements(next, true);
+              current.setSelectedIds([element.id]);
+              current.setTool('select');
+            }
+            return;
+          }
+          const mediaPayload = e.dataTransfer.getData('application/x-wireboard-media-asset');
+          if (mediaPayload) {
+            e.preventDefault();
+            try {
+              const asset = JSON.parse(mediaPayload) as { src: string; assetId?: string; name?: string; naturalWidth?: number; naturalHeight?: number };
+              if (!asset?.src) return;
+              const current = useBoardStore.getState();
+              const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+              const hit = topmostElementAt(current.elements, w, camRef.current.zoom);
+              if (hit && !hit.locked && (hit.type === 'wf-image' || hit.type === 'placeholder' || hit.type === 'wf-avatar')) {
+                const nextEls = current.elements.map((el) =>
+                  el.id === hit.id
+                    ? {
+                        ...el,
+                        type: 'image',
+                        imageSrc: asset.src,
+                        imageAssetId: asset.assetId,
+                        imageNaturalWidth: asset.naturalWidth,
+                        imageNaturalHeight: asset.naturalHeight,
+                        imageFit: 'cover' as const,
+                        imageMask: hit.type === 'wf-avatar' ? ('circle' as const) : el.imageMask,
+                        imageCrop: undefined,
+                        text: asset.name || el.text,
+                      }
+                    : el,
+                );
+                current.setElements(nextEls, true);
+                current.setSelectedIds([hit.id]);
+                current.setTool('select');
+                onMediaToast?.('Filled placeholder with image');
+                return;
+              }
+              const sized = computeInitialImageSize(asset.naturalWidth || 320, asset.naturalHeight || 220);
+              const ex = snapVal(Math.round(w.x - sized.w / 2), current.snapToGrid);
+              const ey = snapVal(Math.round(w.y - sized.h / 2), current.snapToGrid);
+              const element = makeEl('image', {
+                x: ex,
+                y: ey,
+                w: sized.w,
+                h: sized.h,
+                imageSrc: asset.src,
+                imageAssetId: asset.assetId,
+                imageNaturalWidth: asset.naturalWidth,
+                imageNaturalHeight: asset.naturalHeight,
+                imageFit: 'cover',
+                stroke: 'transparent',
+                fill: 'transparent',
+                radius: 8,
+                text: asset.name || 'Image',
+              });
+              const targetFrame = [...current.elements].reverse().find((el) => {
+                if (el.type !== 'frame' || el.hidden || el.locked) return false;
+                const b = getBounds(el);
+                return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+              });
+              if (targetFrame) element.parentFrameId = targetFrame.id;
+              const next = [...current.elements, element];
+              enforceFrameZOrder(next);
+              if (targetFrame) applyAutoLayout(next);
+              current.setElements(next, true);
+              current.setSelectedIds([element.id]);
+              current.setTool('select');
+            } catch {
+              // Ignore malformed media payload
+            }
+            return;
+          }
+          const stampId = e.dataTransfer.getData('application/x-wireboard-stamp');
+          if (stampId && STAMP_PRESET_BY_ID[stampId as keyof typeof STAMP_PRESET_BY_ID]) {
+            e.preventDefault();
+            const stPreset = STAMP_PRESET_BY_ID[stampId as keyof typeof STAMP_PRESET_BY_ID];
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - stPreset.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - stPreset.h / 2), current.snapToGrid);
+            const element = makeEl('stamp', {
+              x: ex,
+              y: ey,
+              w: stPreset.w,
+              h: stPreset.h,
+              fill: stPreset.fill,
+              stroke: 'transparent',
+              stampKind: stPreset.id,
+              text: stPreset.text,
+              fontSize: 12,
+              fontWeight: 'bold',
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const stickyVar = e.dataTransfer.getData('application/x-wireboard-sticky-variant') as StickyVariant;
+          if (stickyVar) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - 92), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - 82), current.snapToGrid);
+            const fill = current.style.fill && current.style.fill !== 'transparent' ? current.style.fill : '#fef08a';
+            const element = makeEl('sticky', {
+              x: ex,
+              y: ey,
+              w: 184,
+              h: 164,
+              fill,
+              stroke: 'transparent',
+              stickyVariant: stickyVar,
+              radius: stickyVar === 'taped' || stickyVar === 'pinned' ? 4 : 10,
+              fontSize: 14,
+              text: 'Double-click to edit note',
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const notePresetId = e.dataTransfer.getData('application/x-wireboard-note');
+          if (notePresetId && NOTE_PRESET_BY_ID[notePresetId]) {
+            e.preventDefault();
+            const preset = NOTE_PRESET_BY_ID[notePresetId];
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const ex = snapVal(Math.round(w.x - preset.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - preset.h / 2), current.snapToGrid);
+            const element = makeEl(preset.type, {
+              x: ex,
+              y: ey,
+              w: preset.w,
+              h: preset.h,
+              fill: preset.fill,
+              stroke: preset.stroke,
+              radius: preset.radius,
+              fontSize: preset.fontSize,
+              text: preset.text,
+              ...(preset.stickyVariant ? { stickyVariant: preset.stickyVariant } : {}),
+              ...(preset.linkUrl ? { linkUrl: preset.linkUrl } : {}),
+              ...(preset.codeLang ? { codeLang: preset.codeLang } : {}),
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const iconId = e.dataTransfer.getData('application/x-wireboard-icon');
+          const shapeType = e.dataTransfer.getData('application/x-wireboard-shape');
+          if (iconId || shapeType) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            const isIcon = Boolean(iconId);
+            const dw = isIcon ? 32 : shapeType === 'divider' ? 240 : shapeType === 'placeholder' ? 200 : 120;
+            const dh = isIcon ? 32 : shapeType === 'divider' ? 12 : shapeType === 'placeholder' ? 130 : 100;
+            const ex = snapVal(Math.round(w.x - dw / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - dh / 2), current.snapToGrid);
+            const element = makeEl(isIcon ? 'icon' : shapeType, {
+              x: ex,
+              y: ey,
+              w: dw,
+              h: dh,
+              stroke: current.style.stroke,
+              fill: isIcon || shapeType === 'divider' ? 'transparent' : current.style.fill,
+              strokeWidth: isIcon ? 2 : shapeType === 'divider' ? 1.5 : current.style.strokeWidth,
+              ...(isIcon ? { iconName: iconId } : {}),
+              ...(shapeType === 'placeholder' ? { text: 'Placeholder' } : {}),
+            });
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            enforceFrameZOrder(next);
+            if (targetFrame) applyAutoLayout(next);
+            current.setElements(next, true);
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+            return;
+          }
+          const defId = e.dataTransfer.getData('application/x-wireboard-wf');
+          if (!defId) return;
+          e.preventDefault();
+          const dropX = e.clientX;
+          const dropY = e.clientY;
+          const pageId = useBoardStore.getState().activePageId;
+          try {
+            const def = (await import('../data/wireframes')).WIREFRAMES.find((entry) => entry.id === defId);
+            const current = useBoardStore.getState();
+            if (!def || current.activePageId !== pageId) return;
+            const w = screenToWorld(dropX, dropY, camRef.current);
+            const ex = snapVal(Math.round(w.x - def.w / 2), current.snapToGrid);
+            const ey = snapVal(Math.round(w.y - def.h / 2), current.snapToGrid);
+            const element = makeEl(def.id, {
+              x: ex,
+              y: ey,
+              w: def.w,
+              h: def.h,
+              fill: def.defaultFill || 'transparent',
+              text: def.text,
+            });
+            // If dropped inside an unlocked Frame, adopt into that Frame
+            const targetFrame = [...current.elements].reverse().find((el) => {
+              if (el.type !== 'frame' || el.hidden || el.locked) return false;
+              const b = getBounds(el);
+              return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+            });
+            if (targetFrame) element.parentFrameId = targetFrame.id;
+            const next = [...current.elements, element];
+            if (targetFrame?.autoLayout?.enabled) {
+              const draft = cloneLayoutDraft(next, new Set([element.id]));
+              applyAutoLayout(draft);
+              current.setElements(draft, true);
+            } else {
+              current.setElements(next, true);
+            }
+            current.setSelectedIds([element.id]);
+            current.setTool('select');
+          } catch {
+            // Ignore failed dynamic import
+          }
+        }}
         onDoubleClick={(e) => {
           const w = screenToWorld(e.clientX, e.clientY, camRef.current);
-          const hit = [...elsRef.current].reverse().find((el) => hitTestElement(el, w.x, w.y, camRef.current.zoom));
-          if (hit && isEditableText(hit)) startEdit(hit);
+          const hit = topmostElementAt(elsRef.current, w, camRef.current.zoom, true);
+          if (hit && hit.type === 'image' && !hit.locked) {
+            useBoardStore.getState().setSelectedIds([hit.id]);
+            useBoardStore.getState().setCroppingElementId(hit.id);
+            return;
+          }
+          if (hit && hit.type === 'embed' && hit.linkUrl && !e.altKey) {
+            window.open(hit.linkUrl, '_blank', 'noopener,noreferrer');
+            return;
+          }
+          if (!hit || !isEditableText(hit)) return;
+          if (hit.type === 'table') {
+            const b = getBounds(hit);
+            const rows = hit.tableData?.rows?.length ? hit.tableData.rows : createDefaultTableData('basic').rows;
+            const rowCount = Math.max(1, rows.length);
+            const colCount = Math.max(1, rows[0]?.length || 1);
+            const col = Math.max(0, Math.min(colCount - 1, Math.floor(((w.x - b.x) / Math.max(1, b.w)) * colCount)));
+            const row = Math.max(0, Math.min(rowCount - 1, Math.floor(((w.y - b.y) / Math.max(1, b.h)) * rowCount)));
+            startEdit(hit, false, canvasRef.current, { row, col });
+            return;
+          }
+          const slot = hitTestTextSlot(hit, w.x, w.y);
+          if (slot) {
+            startEdit(hit, false, canvasRef.current, undefined, slot);
+            return;
+          }
+          startEdit(hit);
         }}
         onWheel={(e) => {
           if (gestureBaseRef.current || e.ctrlKey || e.metaKey) return;
@@ -1418,31 +2439,499 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       <p aria-live="polite" aria-atomic="true" className="sr-only">
         {selectedCount === 1 && selectedEl ? `Selected ${elementLabel(selectedEl)}` : `${selectedCount} elements selected`}
       </p>
-      {editingId && editorAnchor && (
-        <textarea
-          aria-label="Element text"
-          autoFocus
-          value={editText}
-          onChange={(e) => setEditText(e.target.value)}
-          onBlur={() => finishEdit(true)}
-          onKeyDown={(e) => {
-            if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+      {editingId && editorAnchor && (() => {
+        const effectiveDark = pageBackground ? isDarkColor(pageBackground) : isDark;
+        if (editingSlot && editingElement) {
+          const zoom = camRef.current.zoom;
+          const slotW = Math.max(64, Math.min(window.innerWidth - 16, Math.round(editingSlot.w * zoom)));
+          const slotH = Math.max(editingSlot.multiline ? 44 : 26, Math.min(window.innerHeight - 16, Math.round(editingSlot.h * zoom)));
+          const fontSizePx = Math.max(10, Math.min(36, Math.round((editingSlot.fontSize || 12) * zoom)));
+          let bg = effectiveDark ? '#232329' : '#ffffff';
+          let fg = effectiveDark ? '#f8fafc' : '#0f172a';
+          if (editingElement.type.startsWith('wf-')) {
+            const pal = resolveWireframePalette(editingElement, effectiveDark, wireframeTheme);
+            if (editingSlot.tone === 'accent') {
+              bg = pal.accent;
+              fg = pal.onAccent;
+            } else if (editingSlot.tone === 'dark') {
+              bg = effectiveDark ? '#18181d' : '#0f172a';
+              fg = '#f8fafc';
+            } else if (editingElement.fill && editingElement.fill !== 'transparent') {
+              bg = editingElement.fill;
+              fg = editingElement.textColor && editingElement.textColor !== 'transparent'
+                ? editingElement.textColor
+                : getContrastTextColor(bg, '#f8fafc', '#0f172a');
+            } else {
+              bg = pal.surface;
+              fg = pal.fg;
+            }
+          } else if (editingSlot.tone === 'dark') {
+            bg = '#0f172a';
+            fg = '#f8fafc';
+          }
+          const sharedStyle: React.CSSProperties = {
+            left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - slotW - 8)),
+            top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - slotH - 8)),
+            width: slotW,
+            height: slotH,
+            fontFamily: editingElement.fontFamily || activeFontFamily,
+            fontSize: `${fontSizePx}px`,
+            fontWeight: editingSlot.fontWeight || 500,
+            textAlign: editingSlot.align || 'left',
+            backgroundColor: bg,
+            color: fg,
+          };
+          const handleSlotKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            if (e.key === 'Tab') {
               e.preventDefault();
               e.stopPropagation();
-              finishEdit(e.key !== 'Escape', true);
+              finishEdit(true, false, e.shiftKey ? -1 : 1);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              finishEdit(false, true);
+            } else if (e.key === 'Enter' && (!editingSlot.multiline || e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              finishEdit(true, true);
             }
-          }}
-          style={{
-            fontFamily: editingElement?.fontFamily || activeFontFamily,
-            width: editorWidth,
-            left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - editorWidth - 8)),
-            top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - 132)),
-          }}
-          className={`fixed z-50 rounded-xl border-2 border-[#6965db] p-3 text-lg shadow-2xl outline-none ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`}
-          rows={4}
-        />
+          };
+          return editingSlot.multiline ? (
+            <textarea
+              autoFocus
+              aria-label={editingSlot.label}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => finishEdit(true)}
+              onKeyDown={handleSlotKeyDown}
+              style={sharedStyle}
+              className="fixed z-50 resize-none rounded-md border-2 border-[#6965db] px-1.5 py-0.5 leading-snug shadow-lg outline-none"
+            />
+          ) : (
+            <input
+              type="text"
+              autoFocus
+              aria-label={editingSlot.label}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => finishEdit(true)}
+              onKeyDown={handleSlotKeyDown}
+              style={sharedStyle}
+              className="fixed z-50 rounded-md border-2 border-[#6965db] px-1.5 py-0.5 leading-snug shadow-lg outline-none"
+            />
+          );
+        }
+        const isSticky = editingElement?.type === 'sticky';
+        const isTableCell = editingElement?.type === 'table' && Boolean(editingTableCell);
+        const isCodeBlock = editingElement?.type === 'code-block';
+        const isSwimlane = editingElement?.type === 'swimlane';
+        const isLinkCard = editingElement?.type === 'link-card';
+        const isConnector = editingElement?.type === 'arrow' || editingElement?.type === 'line';
+        const isPin = editingElement?.type === 'pin';
+        const zoom = camRef.current.zoom;
+        const tableRows = isTableCell
+          ? (editingElement?.tableData?.rows?.length ? editingElement.tableData.rows : createDefaultTableData('basic').rows)
+          : null;
+        const tableCellW = isTableCell && tableRows ? Math.max(96, Math.round(((editingElement?.w || 360) / Math.max(1, tableRows[0]?.length || 1)) * zoom)) : 0;
+        const tableCellH = isTableCell && tableRows ? Math.max(36, Math.round(((editingElement?.h || 180) / Math.max(1, tableRows.length)) * zoom)) : 0;
+        const wPx = isTableCell
+          ? Math.min(window.innerWidth - 16, tableCellW)
+          : isSticky
+            ? Math.max(140, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 170) * zoom)))
+            : isCodeBlock
+              ? Math.max(280, Math.min(window.innerWidth - 16, Math.round((editingElement?.w || 320) * zoom)))
+              : isConnector
+                ? 220
+                : editorWidth;
+        const hPx = isTableCell
+          ? Math.min(window.innerHeight - 16, tableCellH)
+          : isSticky
+            ? Math.max(120, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 150) * zoom)))
+            : isCodeBlock
+              ? Math.max(140, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 180) * zoom)))
+              : undefined;
+        const isMinimalSticky = isSticky && (editingElement?.stickyVariant === 'minimal' || editingElement?.stickyVariant === 'outline');
+        const stickyBg = isSticky
+          ? (isMinimalSticky
+              ? (effectiveDark ? '#232329' : '#ffffff')
+              : (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a'))
+          : isCodeBlock
+            ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#0f172a')
+            : undefined;
+        const stickyText = isSticky && stickyBg
+          ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
+              ? editingElement.textColor
+              : getContrastTextColor(stickyBg, '#f8fafc', '#1e293b'))
+          : isCodeBlock && stickyBg
+            ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
+                ? editingElement.textColor
+                : getContrastTextColor(stickyBg, '#e2e8f0', '#0f172a'))
+            : undefined;
+        return (
+          <textarea
+            aria-label={isTableCell ? `Table cell row ${(editingTableCell?.row ?? 0) + 1} column ${(editingTableCell?.col ?? 0) + 1}` : 'Element text'}
+            placeholder={
+              isTableCell
+                ? 'Cell text... (Tab for next)'
+                : isSwimlane
+                  ? 'One lane label per line (e.g. User\nSystem\nAdmin)...'
+                  : isLinkCard
+                    ? 'Card title\nShort summary...'
+                    : isCodeBlock
+                      ? 'Paste JSON, API payload, or validation snippet...'
+                      : isConnector
+                        ? 'Flow label (e.g. On tap, Valid)...'
+                        : isPin
+                          ? 'Spec note (optional)...'
+                          : (LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '')
+                            ? 'Shape label...'
+                            : undefined
+            }
+            autoFocus
+            value={editText}
+            onChange={(e) => setEditText(e.target.value)}
+            onBlur={() => finishEdit(true)}
+            onKeyDown={(e) => {
+              if (isTableCell && e.key === 'Tab') {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(true, false, e.shiftKey ? -1 : 1);
+                return;
+              }
+              if (isTableCell && e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(true, true);
+                return;
+              }
+              if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
+                e.preventDefault();
+                e.stopPropagation();
+                finishEdit(e.key !== 'Escape', true);
+              }
+            }}
+            style={{
+              fontFamily: isCodeBlock ? 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace' : (editingElement?.fontFamily || activeFontFamily),
+              fontSize: isTableCell
+                ? `${Math.max(11, Math.round(13 * zoom))}px`
+                : isCodeBlock
+                  ? '12px'
+                  : isSticky
+                    ? `${Math.max(12, Math.round((editingElement?.fontSize || 14) * zoom))}px`
+                    : isConnector || isPin
+                      ? '14px'
+                      : undefined,
+              fontWeight: editingElement?.fontWeight === 'bold' ? 700 : undefined,
+              fontStyle: editingElement?.fontStyle === 'italic' ? 'italic' : undefined,
+              textDecoration: editingElement?.textDecoration && editingElement.textDecoration !== 'none' ? editingElement.textDecoration : undefined,
+              lineHeight: editingElement?.lineHeight ? String(editingElement.lineHeight) : undefined,
+              textAlign: isConnector ? 'center' : (editingElement?.textAlign || ((LABELED_SHAPE_TYPES as readonly string[]).includes(editingElement?.type || '') ? 'center' : undefined)),
+              width: wPx,
+              height: hPx,
+              backgroundColor: stickyBg,
+              color: stickyText,
+              left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - wPx - 8)),
+              top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - (hPx ?? 132) - 8)),
+            }}
+            className={`fixed z-50 resize-none border-2 border-[#6965db] shadow-2xl outline-none ${
+              isTableCell
+                ? `rounded-md px-2 py-1.5 leading-snug ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
+                : isSticky || isCodeBlock
+                  ? 'rounded-xl p-3 leading-snug font-medium'
+                  : `rounded-xl p-3 text-lg ${isDark ? 'bg-[#232329] text-slate-100' : 'bg-white text-slate-900'}`
+            }`}
+            rows={isSticky || isTableCell || isCodeBlock ? undefined : isConnector ? 1 : isPin ? 2 : 4}
+          />
+        );
+      })()}
+
+      {contextMenu && (
+        <div
+          role="menu"
+          aria-label="Canvas actions"
+          style={{ left: Math.max(8, contextMenu.x), top: Math.max(8, contextMenu.y) }}
+          onMouseDown={(e) => e.stopPropagation()}
+          onKeyDown={(e) => { if (e.key === 'Escape') setContextMenu(null); }}
+          className={`fixed z-50 flex w-48 select-none flex-col gap-0.5 rounded-xl border p-1.5 text-xs shadow-2xl ${
+            isDark ? 'border-[#34343f] bg-[#232329] text-[#e3e3ea]' : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
+          }`}
+        >
+          {selectedCount > 0 ? (() => {
+            const st = useBoardStore.getState();
+            const selSet = new Set(st.selectedIds);
+            const selList = st.elements.filter((el) => selSet.has(el.id));
+            const allLocked = selList.length > 0 && selList.every((el) => el.locked);
+            const itemCls = `flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${
+              isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'
+            }`;
+            return (
+              <>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.copySelected();
+                  setContextMenu(null);
+                }}>
+                  <span>Copy</span>
+                  <span className="opacity-50">Ctrl+C</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.cutSelected();
+                  setContextMenu(null);
+                }}>
+                  <span>Cut</span>
+                  <span className="opacity-50">Ctrl+X</span>
+                </button>
+                {st.clipboard.length > 0 && (
+                  <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                    const center = screenToWorld(contextMenu.x, contextMenu.y, camRef.current);
+                    st.pasteClipboard(center);
+                    setContextMenu(null);
+                  }}>
+                    <span>Paste</span>
+                    <span className="opacity-50">Ctrl+V</span>
+                  </button>
+                )}
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const res = duplicateIntoBoard(st.elements, selList, 24);
+                  st.setElements(res.elements, true);
+                  st.setSelectedIds(res.topIds);
+                  setContextMenu(null);
+                }}>
+                  <span>Duplicate</span>
+                  <span className="opacity-50">Ctrl+D</span>
+                </button>
+                {selList.length === 1 && selList[0].type === 'image' && !selList[0].locked && (() => {
+                  const img = selList[0];
+                  return (
+                    <>
+                      <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        setContextMenu(null);
+                        onReplaceImage?.(img.id);
+                      }}>
+                        <span>Replace Image...</span>
+                      </button>
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        st.setCroppingElementId(img.id);
+                        setContextMenu(null);
+                      }}>
+                        <span>Crop Image</span>
+                      </button>
+                      {img.imageNaturalWidth && img.imageNaturalHeight && (
+                        <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                          const ratio = img.imageNaturalWidth! / Math.max(1, img.imageNaturalHeight!);
+                          const nh = Math.max(24, Math.round(img.w / ratio));
+                          st.setElements(st.elements.map((el) => (el.id === img.id ? { ...el, h: nh, imageCrop: undefined } : el)), true);
+                          setContextMenu(null);
+                        }}>
+                          <span>Reset Aspect Ratio</span>
+                        </button>
+                      )}
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        const nextFilter = img.imageFilter === 'grayscale' ? 'none' : 'grayscale';
+                        st.setElements(st.elements.map((el) => (el.id === img.id ? { ...el, imageFilter: nextFilter } : el)), true);
+                        setContextMenu(null);
+                      }}>
+                        <span>{img.imageFilter === 'grayscale' ? 'Restore Color' : 'Lo-Fi Grayscale'}</span>
+                      </button>
+                      {img.imageSrc && (
+                        <>
+                          <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                            setContextMenu(null);
+                            const ok = await copyImageToClipboard(img.imageSrc!);
+                            onMediaToast?.(ok ? 'Image copied to clipboard' : 'Could not copy image');
+                          }}>
+                            <span>Copy Image</span>
+                          </button>
+                          <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                            downloadImageSrc(img.imageSrc!, img.text || 'image');
+                            setContextMenu(null);
+                          }}>
+                            <span>Download Image</span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
+                {selList.length === 1 && selList[0].type === 'embed' && selList[0].linkUrl && (
+                  <>
+                    <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      window.open(selList[0].linkUrl, '_blank', 'noopener,noreferrer');
+                      setContextMenu(null);
+                    }}>
+                      <span>Open Embed Link</span>
+                    </button>
+                  </>
+                )}
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const res = wrapSelectionInFrame(st.elements, selSet);
+                  if (res) {
+                    st.setElements(res.elements, true);
+                    st.setSelectedIds([res.frame.id]);
+                  }
+                  setContextMenu(null);
+                }}>
+                  <span>Wrap in Frame</span>
+                </button>
+                {selList.length === 1 && selList[0].type === 'frame' && (
+                  <>
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      const draft = cloneLayoutDraft(st.elements, selSet);
+                      if (fitFrameToChildren(draft, selList[0].id)) {
+                        st.setElements(draft, true);
+                      }
+                      setContextMenu(null);
+                    }}>
+                      <span>Resize Frame to Fit</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      const res = unwrapFrame(st.elements, selList[0].id);
+                      if (res) {
+                        st.setElements(res.elements, true);
+                        st.setSelectedIds(res.childIds);
+                      }
+                      setContextMenu(null);
+                    }}>
+                      <span>Unwrap Frame (Keep Items)</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                      const frame = selList[0];
+                      const desc = getDescendantIds(st.elements, frame.id);
+                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
+                      setContextMenu(null);
+                      const { exportElementsToPng } = await import('../utils/exportPng');
+                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
+                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
+                      const blob = await exportElementsToPng(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.png`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}>
+                      <span>Export Frame as PNG</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                      const frame = selList[0];
+                      const desc = getDescendantIds(st.elements, frame.id);
+                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
+                      setContextMenu(null);
+                      const { exportElementsToSvg } = await import('../utils/exportSvg');
+                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
+                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
+                      const svg = exportElementsToSvg(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
+                      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.svg`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}>
+                      <span>Export Frame as SVG</span>
+                    </button>
+                  </>
+                )}
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements(stepElementOrder(st.elements, selSet, 'forward'), true);
+                  setContextMenu(null);
+                }}>
+                  <span>Bring Forward</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  st.setElements(stepElementOrder(st.elements, selSet, 'backward'), true);
+                  setContextMenu(null);
+                }}>
+                  <span>Send Backward</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const next = [...st.elements.filter((el) => !selSet.has(el.id)), ...selList];
+                  enforceFrameZOrder(next);
+                  st.setElements(next, true);
+                  setContextMenu(null);
+                }}>
+                  <span>Bring to Front</span>
+                </button>
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const next = [...selList, ...st.elements.filter((el) => !selSet.has(el.id))];
+                  enforceFrameZOrder(next);
+                  st.setElements(next, true);
+                  setContextMenu(null);
+                }}>
+                  <span>Send to Back</span>
+                </button>
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const cascade = new Set<string>(selSet);
+                  for (const el of selList) {
+                    if (el.type === 'frame') {
+                      for (const d of getDescendantIds(st.elements, el.id)) cascade.add(d);
+                    }
+                  }
+                  st.setElements(st.elements.map((el) => (cascade.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
+                  setContextMenu(null);
+                }}>
+                  <span>{allLocked ? 'Unlock' : 'Lock'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={allLocked}
+                  className="flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium text-rose-500 hover:bg-rose-500/10 disabled:opacity-40"
+                  onClick={() => {
+                    removeElements(selSet);
+                    setContextMenu(null);
+                  }}
+                >
+                  <span>Delete</span>
+                </button>
+              </>
+            );
+          })() : (
+            <>
+              {useBoardStore.getState().clipboard.length > 0 && (
+                <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                  const center = screenToWorld(contextMenu.x, contextMenu.y, camRef.current);
+                  useBoardStore.getState().pasteClipboard(center);
+                  setContextMenu(null);
+                }}>
+                  <span>Paste Here</span>
+                  <span className="opacity-50">Ctrl+V</span>
+                </button>
+              )}
+              <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                const st = useBoardStore.getState();
+                st.setSelectedIds(st.elements.filter((el) => !el.hidden && !el.locked).map((el) => el.id));
+                setContextMenu(null);
+              }}>
+                <span>Select All</span>
+                <span className="opacity-50">Ctrl+A</span>
+              </button>
+              <button type="button" role="menuitem" className={`flex w-full cursor-pointer items-center justify-between rounded-lg px-2.5 py-1.5 text-left font-medium ${isDark ? 'hover:bg-[#2e2d39]' : 'hover:bg-[#f1f0ff]'}`} onClick={() => {
+                fitContent();
+                setContextMenu(null);
+              }}>
+                <span>Fit to Content</span>
+                <span className="opacity-50">0</span>
+              </button>
+            </>
+          )}
+        </div>
       )}
 
+      {croppingElementId && selectedEl && selectedEl.id === croppingElementId && selectedEl.type === 'image' && !selectedEl.locked && (
+        <ImageCropOverlay
+          element={selectedEl}
+          isDark={isDark}
+          onDone={() => setCroppingElementId(null)}
+        />
+      )}
     </>
   );
 });

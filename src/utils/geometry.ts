@@ -74,7 +74,7 @@ export function getAnchorPoint(el: CanvasElement, anchor: AnchorSide): Point {
 }
 
 const anchorSides: AnchorSide[] = ['top', 'right', 'bottom', 'left'];
-const nonAnchorTypes = new Set(['line', 'arrow', 'pen', 'pen-arrow', 'highlighter']);
+const nonAnchorTypes = new Set(['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin']);
 type ConnectorAnchor = Point & { bind: ConnectorBind };
 
 export function nearestConnectorAnchor(elements: CanvasElement[], point: Point, threshold: number): ConnectorAnchor | null {
@@ -195,6 +195,12 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
   if (el.type === 'line' || el.type === 'arrow') {
     const x2 = el.x2 ?? el.x + el.w;
     const y2 = el.y2 ?? el.y + el.h;
+    if (el.text && el.text.trim()) {
+      const mid = getConnectorMidpoint(el);
+      const halfW = Math.max(28, el.text.trim().length * ((el.fontSize || 12) * 0.34) + 12);
+      const halfH = Math.max(12, (el.fontSize || 12) * 0.85);
+      if (Math.abs(wx - mid.x) <= halfW + pad && Math.abs(wy - mid.y) <= halfH + pad) return true;
+    }
     if (el.connectorStyle === 'elbow') {
       const mx = (el.x + x2) / 2;
       return (
@@ -221,28 +227,138 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
     return distToSegment(wx, wy, el.x, el.y, x2, y2) <= pad + 4;
   }
   const b = getBounds(el);
-  if (el.type === 'path') return hitVector(el, b, wx, wy, pad);
-  if (el.type === 'frame') {
+  let tx = wx;
+  let ty = wy;
+  if (el.rotation && el.rotation % 360 !== 0) {
+    const cx = b.x + b.w / 2;
+    const cy = b.y + b.h / 2;
+    const rad = (-el.rotation * Math.PI) / 180;
+    const cos = Math.cos(rad);
+    const sin = Math.sin(rad);
+    const dx = wx - cx;
+    const dy = wy - cy;
+    tx = cx + dx * cos - dy * sin;
+    ty = cy + dx * sin + dy * cos;
+  }
+  if (el.type === 'path') return hitVector(el, b, tx, ty, pad);
+  if (el.type === 'frame' || el.type === 'swimlane') {
     const edgePad = Math.max(12 / zoom, 10);
-    const inHeader = wx >= b.x - pad && wx <= b.x + Math.min(b.w, 160) && wy >= b.y - 26 / zoom && wy <= b.y + edgePad;
-    const onLeft = Math.abs(wx - b.x) <= edgePad && wy >= b.y - pad && wy <= b.y + b.h + pad;
-    const onRight = Math.abs(wx - (b.x + b.w)) <= edgePad && wy >= b.y - pad && wy <= b.y + b.h + pad;
-    const onTop = Math.abs(wy - b.y) <= edgePad && wx >= b.x - pad && wx <= b.x + b.w + pad;
-    const onBottom = Math.abs(wy - (b.y + b.h)) <= edgePad && wx >= b.x - pad && wx <= b.x + b.w + pad;
+    const isLane = el.type === 'swimlane';
+    const inHeader = isLane
+      ? (el.swimlaneOrientation === 'vertical'
+          ? (tx >= b.x - pad && tx <= b.x + b.w + pad && ty >= b.y - pad && ty <= b.y + 42)
+          : (tx >= b.x - pad && tx <= b.x + 128 && ty >= b.y - pad && ty <= b.y + b.h + pad))
+      : (tx >= b.x - pad && tx <= b.x + Math.min(b.w, 160) && ty >= b.y - 26 / zoom && ty <= b.y + edgePad);
+    const onLeft = Math.abs(tx - b.x) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
+    const onRight = Math.abs(tx - (b.x + b.w)) <= edgePad && ty >= b.y - pad && ty <= b.y + b.h + pad;
+    const onTop = Math.abs(ty - b.y) <= edgePad && tx >= b.x - pad && tx <= b.x + b.w + pad;
+    const onBottom = Math.abs(ty - (b.y + b.h)) <= edgePad && tx >= b.x - pad && tx <= b.x + b.w + pad;
     return inHeader || onLeft || onRight || onTop || onBottom;
   }
-  return wx >= b.x - pad && wx <= b.x + b.w + pad && wy >= b.y - pad && wy <= b.y + b.h + pad;
+  return tx >= b.x - pad && tx <= b.x + b.w + pad && ty >= b.y - pad && ty <= b.y + b.h + pad;
 }
 
 export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: number, skipLocked = false) {
+  const byId = new Map<string, CanvasElement>();
+  for (let i = 0; i < elements.length; i++) byId.set(elements[i].id, elements[i]);
+  const ancestorBlocked = (el: CanvasElement, field: 'hidden' | 'locked'): boolean => {
+    if (el[field]) return true;
+    const seen = new Set<string>([el.id]);
+    let pid = el.parentFrameId;
+    while (pid && !seen.has(pid)) {
+      seen.add(pid);
+      const p = byId.get(pid);
+      if (!p) break;
+      if (p[field]) return true;
+      pid = p.parentFrameId;
+    }
+    return false;
+  };
   for (let i = elements.length - 1; i >= 0; i--) {
     const element = elements[i];
-    if ((!skipLocked || !element.locked) && hitTestElement(element, point.x, point.y, zoom)) return element;
+    if (ancestorBlocked(element, 'hidden')) continue;
+    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
+    if (hitTestElement(element, point.x, point.y, zoom)) return element;
+  }
+  // Fallback: allow selecting transparent frames, then swimlane backdrops, by clicking inside their empty interior
+  for (const fallbackType of ['frame', 'swimlane'] as const) {
+    for (let i = elements.length - 1; i >= 0; i--) {
+      const element = elements[i];
+      if (element.type !== fallbackType || element.containerOnly || ancestorBlocked(element, 'hidden')) continue;
+      if (skipLocked && ancestorBlocked(element, 'locked')) continue;
+      const b = getBounds(element);
+      if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
+    }
   }
   return undefined;
 }
 
+export function getConnectorMidpoint(el: CanvasElement): Point {
+  const x2 = el.x2 ?? el.x + el.w;
+  const y2 = el.y2 ?? el.y + el.h;
+  if (el.connectorStyle === 'curved') {
+    const dx = (x2 - el.x) * 0.5;
+    const c1x = el.x + dx;
+    const c1y = el.y;
+    const c2x = x2 - dx;
+    const c2y = y2;
+    return {
+      x: 0.125 * el.x + 0.375 * c1x + 0.375 * c2x + 0.125 * x2,
+      y: 0.125 * el.y + 0.375 * c1y + 0.375 * c2y + 0.125 * y2,
+    };
+  }
+  return { x: (el.x + x2) / 2, y: (el.y + y2) / 2 };
+}
+
+export const LABELED_SHAPE_TYPES = [
+  'rect',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'star',
+  'hexagon',
+  'parallelogram',
+  'placeholder',
+] as const;
+
+export const SWAPPABLE_SHAPE_TYPES = [
+  'rect',
+  'ellipse',
+  'diamond',
+  'triangle',
+  'star',
+  'hexagon',
+  'parallelogram',
+  'callout',
+  'placeholder',
+] as const;
+
+export const NOTE_ELEMENT_TYPES = [
+  'note-checklist',
+  'note-card',
+  'note-todo',
+  'note-feedback',
+  'note-decision',
+  'note-quote',
+  'link-card',
+  'code-block',
+] as const;
+
 export function isEditableText(el?: CanvasElement | null): boolean {
   if (!el) return false;
-  return el.type === 'text' || el.type === 'sticky' || el.type === 'callout' || el.type === 'frame' || el.type.startsWith('wf-');
+  return (
+    el.type === 'text' ||
+    el.type === 'sticky' ||
+    el.type === 'callout' ||
+    el.type === 'frame' ||
+    el.type === 'swimlane' ||
+    el.type === 'table' ||
+    el.type === 'stamp' ||
+    el.type === 'arrow' ||
+    el.type === 'line' ||
+    el.type === 'pin' ||
+    (NOTE_ELEMENT_TYPES as readonly string[]).includes(el.type) ||
+    (LABELED_SHAPE_TYPES as readonly string[]).includes(el.type) ||
+    el.type.startsWith('wf-')
+  );
 }

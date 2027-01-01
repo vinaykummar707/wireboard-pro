@@ -1,6 +1,6 @@
 import { makeEl } from '../data/templates';
 import type { CanvasElement } from '../types/canvas';
-import { applyAutoLayout, getDescendantIds } from './autoLayout';
+import { applyAutoLayout, enforceFrameZOrder, getDescendantIds } from './autoLayout';
 import { syncBoundConnectors } from './geometry';
 
 export function cloneElement(element: CanvasElement): CanvasElement {
@@ -29,7 +29,18 @@ export function detachFromFrame(el: CanvasElement) {
 }
 
 export function deleteElements(elements: CanvasElement[], ids: Set<string>): CanvasElement[] {
-  const removed = new Set(elements.filter((el) => ids.has(el.id) && !el.locked).map((el) => el.id));
+  const removed = new Set<string>();
+  const byId = new Map(elements.map((el) => [el.id, el]));
+  for (const el of elements) {
+    if (!ids.has(el.id) || el.locked) continue;
+    removed.add(el.id);
+    if (el.type === 'frame') {
+      for (const descId of getDescendantIds(elements, el.id)) {
+        const desc = byId.get(descId);
+        if (desc && !desc.locked) removed.add(descId);
+      }
+    }
+  }
   if (removed.size === 0) return elements;
   const remaining = cloneLayoutDraft(elements.filter((el) => !removed.has(el.id)));
   for (const el of remaining) {
@@ -39,8 +50,21 @@ export function deleteElements(elements: CanvasElement[], ids: Set<string>): Can
   return remaining;
 }
 
-export function duplicateElements(elements: CanvasElement[], offset = 24): CanvasElement[] {
-  const copies = elements.map((el) => ({
+export function duplicateElements(elements: CanvasElement[], offset = 24, allElements?: CanvasElement[]): CanvasElement[] {
+  let source = elements;
+  if (allElements && elements.some((el) => el.type === 'frame')) {
+    const includeIds = new Set(elements.map((el) => el.id));
+    for (const el of elements) {
+      if (el.type === 'frame') {
+        for (const descId of getDescendantIds(allElements, el.id)) {
+          includeIds.add(descId);
+        }
+      }
+    }
+    // Preserve relative z-order from allElements
+    source = allElements.filter((el) => includeIds.has(el.id));
+  }
+  const copies = source.map((el) => ({
     ...el,
     id: makeEl(el.type, {}).id,
     x: el.x + offset,
@@ -48,8 +72,9 @@ export function duplicateElements(elements: CanvasElement[], offset = 24): Canva
     x2: el.x2 === undefined ? undefined : el.x2 + offset,
     y2: el.y2 === undefined ? undefined : el.y2 + offset,
     points: el.points?.map(({ x, y }) => ({ x: x + offset, y: y + offset })),
+    autoLayout: el.autoLayout ? { ...el.autoLayout } : undefined,
   }));
-  const idMap = new Map(elements.map((el, index) => [el.id, copies[index].id]));
+  const idMap = new Map(source.map((el, index) => [el.id, copies[index].id]));
   const groupMap = new Map<string, string>();
   for (const copy of copies) {
     if (copy.groupId) {
@@ -59,8 +84,14 @@ export function duplicateElements(elements: CanvasElement[], offset = 24): Canva
     }
     if (copy.parentFrameId) {
       const parentId = idMap.get(copy.parentFrameId);
-      if (parentId) copy.parentFrameId = parentId;
-      else detachFromFrame(copy);
+      if (parentId) {
+        copy.parentFrameId = parentId;
+      } else if (allElements && allElements.some((el) => el.id === copy.parentFrameId && el.type === 'frame')) {
+        // Keep the duplicate inside its parent Frame instead of ejecting it onto the canvas
+        copy.parentFrameId = copy.parentFrameId;
+      } else {
+        detachFromFrame(copy);
+      }
     }
     for (const key of ['startBind', 'endBind'] as const) {
       const binding = copy[key];
@@ -70,6 +101,47 @@ export function duplicateElements(elements: CanvasElement[], offset = 24): Canva
   }
   syncBoundConnectors(copies);
   return copies;
+}
+
+export function stepElementOrder(
+  elements: CanvasElement[],
+  selectedIds: ReadonlySet<string>,
+  direction: 'forward' | 'backward',
+): CanvasElement[] {
+  if (selectedIds.size === 0 || elements.length < 2) return elements;
+  const next = [...elements];
+  let changed = false;
+  if (direction === 'forward') {
+    for (let i = next.length - 2; i >= 0; i--) {
+      if (selectedIds.has(next[i].id) && !selectedIds.has(next[i + 1].id)) {
+        [next[i], next[i + 1]] = [next[i + 1], next[i]];
+        changed = true;
+      }
+    }
+  } else {
+    for (let i = 1; i < next.length; i++) {
+      if (selectedIds.has(next[i].id) && !selectedIds.has(next[i - 1].id)) {
+        [next[i - 1], next[i]] = [next[i], next[i - 1]];
+        changed = true;
+      }
+    }
+  }
+  if (changed) enforceFrameZOrder(next);
+  return changed ? next : elements;
+}
+
+export function duplicateIntoBoard(
+  allElements: CanvasElement[],
+  selectedElements: CanvasElement[],
+  offset = 24
+): { elements: CanvasElement[]; copies: CanvasElement[]; topIds: string[] } {
+  const copies = duplicateElements(selectedElements, offset, allElements);
+  const next = cloneLayoutDraft([...allElements, ...copies]);
+  enforceFrameZOrder(next);
+  applyAutoLayout(next);
+  const copyIds = new Set(copies.map((c) => c.id));
+  const topIds = copies.filter((c) => !c.parentFrameId || !copyIds.has(c.parentFrameId)).map((c) => c.id);
+  return { elements: next, copies, topIds: topIds.length > 0 ? topIds : copies.map((c) => c.id) };
 }
 
 export function nudgeElements(elements: CanvasElement[], ids: string[], dx: number, dy: number): CanvasElement[] {

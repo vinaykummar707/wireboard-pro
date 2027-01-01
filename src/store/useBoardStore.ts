@@ -6,15 +6,20 @@ import {
   type CanvasElement,
   type GridMode,
   type HandFontId,
+  type Point,
   type StyleState,
   type ThemeMode,
   type ToolType,
+  type WireframeTheme,
 } from '../types/canvas';
-import { buildTemplate } from '../data/templates';
-import { readPersistedBoard, type PersistedBoard } from './boardStorage';
+import { buildTemplate, type StarterFlow } from '../data/templates';
+import { compactBoardMedia, readPersistedBoard, type PersistedBoard } from './boardStorage';
 import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
 import { createIndexedBoardStorage } from './indexedBoardPersistence';
 import { shareElements } from './shareElements';
+import { cloneLayoutDraft, deleteElements, duplicateElements } from '../utils/boardElements';
+import { applyAutoLayout, enforceFrameZOrder } from '../utils/autoLayout';
+import { getBounds } from '../utils/geometry';
 
 const storage = createIndexedBoardStorage();
 const RECOVERY_KEY = 'wireboard-pro-pending-save';
@@ -50,7 +55,7 @@ function clearRecovery(token: string) {
 function makeJob(intent: SaveIntent, forceDocument = false): SaveJob {
   const state = useBoardStore.getState();
   if (intent.kind === 'document' || forceDocument || !storage.revision) {
-    return { kind: 'document', token: intent.token, board: getBoardDocument(state) };
+    return { kind: 'document', token: intent.token, board: compactBoardMedia(getBoardDocument(state)) };
   }
   return {
     kind: 'view',
@@ -127,6 +132,7 @@ function scheduleSave(kind: SaveIntent['kind'] = 'document') {
 interface BoardStore {
   title: string;
   theme: ThemeMode;
+  wireframeTheme: WireframeTheme;
   canvasFont: HandFontId;
   gridMode: GridMode;
   pageBackground: string | undefined;
@@ -138,16 +144,21 @@ interface BoardStore {
   camera: Camera;
   elements: CanvasElement[];
   selectedIds: string[];
+  croppingElementId: string | null;
   style: StyleState;
   history: CanvasElement[][];
   historyIdx: number;
   pages: BoardPage[];
   activePageId: string;
+  clipboard: CanvasElement[];
+  clipboardSourcePageId: string | null;
+  pasteCount: number;
   saveError: boolean;
   loadWarning: string | null;
 
   setTitle: (title: string) => void;
   setTheme: (theme: ThemeMode) => void;
+  setWireframeTheme: (wireframeTheme: WireframeTheme) => void;
   setCanvasFont: (font: HandFontId) => void;
   setGridMode: (mode: GridMode) => void;
   setPageBackground: (background?: string) => void;
@@ -159,17 +170,23 @@ interface BoardStore {
   setTool: (tool: ToolType) => void;
   setCamera: (cam: Camera, persist?: boolean) => void;
   setSelectedIds: (ids: string[]) => void;
+  setCroppingElementId: (id: string | null) => void;
   updateStyle: (patch: Partial<StyleState>) => void;
   setElements: (els: CanvasElement[], push?: boolean) => void;
   commitHistory: () => void;
   undo: () => void;
   redo: () => void;
-  loadTemplate: (name: 'mobile' | 'tablet' | 'web' | 'ecosystem') => void;
+  loadTemplate: (name: StarterFlow['id']) => void;
   clearBoard: () => void;
   addPage: (name?: string, elements?: CanvasElement[]) => void;
   switchPage: (id: string) => void;
   renamePage: (id: string, name: string) => void;
+  duplicatePage: (id: string) => void;
+  reorderPage: (id: string, delta: -1 | 1) => void;
   deletePage: (id: string) => void;
+  copySelected: () => number;
+  cutSelected: () => number;
+  pasteClipboard: (viewportCenter?: Point) => number;
   restoreBoard: (board: PersistedBoard) => void;
 }
 
@@ -201,6 +218,7 @@ export function getBoardDocument(s: BoardStore): PersistedBoard {
   return {
     title: s.title,
     theme: s.theme,
+    wireframeTheme: s.wireframeTheme,
     canvasFont: s.canvasFont,
     gridMode: s.gridMode,
     snapToGrid: s.snapToGrid,
@@ -222,6 +240,7 @@ function updateActiveElements(state: BoardStore, elements: CanvasElement[]) {
 export const useBoardStore = create<BoardStore>((set, get) => ({
   title: 'Mobile App Pro',
   theme: 'light',
+  wireframeTheme: 'indigo',
   canvasFont: 'patrick',
   gridMode: 'dots',
   pageBackground: undefined,
@@ -233,6 +252,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
   camera: defaultPage.camera,
   elements: defaultPage.elements,
   selectedIds: [],
+  croppingElementId: null,
   style: {
     stroke: '#0f172a',
     fill: 'transparent',
@@ -243,16 +263,22 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     opacity: 1,
     radius: 10,
     fontSize: 18,
+    fontWeight: 'normal',
+    textAlign: 'left',
   },
   history: [defaultPage.elements],
   historyIdx: 0,
   pages: [defaultPage],
   activePageId: defaultPage.id,
+  clipboard: [],
+  clipboardSourcePageId: null,
+  pasteCount: 0,
   saveError: false,
   loadWarning: null,
 
   setTitle: (title) => { set({ title }); scheduleSave(); },
   setTheme: (theme) => { set({ theme }); scheduleSave(); },
+  setWireframeTheme: (wireframeTheme) => { set({ wireframeTheme }); scheduleSave(); },
   setCanvasFont: (canvasFont) => {
     const family = HAND_FONTS.find((f) => f.id === canvasFont)?.family || HAND_FONTS[0].family;
     set((s) => ({
@@ -288,7 +314,11 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     set({ camera });
     if (persist) scheduleSave('view');
   },
-  setSelectedIds: (selectedIds) => set({ selectedIds }),
+  setSelectedIds: (selectedIds) => set((s) => ({
+    selectedIds,
+    croppingElementId: s.croppingElementId && selectedIds.length === 1 && selectedIds[0] === s.croppingElementId ? s.croppingElementId : null,
+  })),
+  setCroppingElementId: (croppingElementId) => set({ croppingElementId }),
 
   updateStyle: (patch) => {
     const { style, selectedIds, elements } = get();
@@ -408,6 +438,49 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     scheduleSave();
   },
 
+  duplicatePage: (id) => {
+    const current = get();
+    const { pages: synced } = getBoardDocument(current);
+    const idx = synced.findIndex((p) => p.id === id);
+    if (idx === -1) return;
+    const source = synced[idx];
+    inactiveHistories.set(current.activePageId, historyWithCurrent(current));
+    let nextId = 'page_' + Date.now();
+    while (synced.some((page) => page.id === nextId)) nextId += '_';
+    const clonedElements = duplicateElements(source.elements, 0);
+    const copy: BoardPage = {
+      id: nextId,
+      name: `${source.name} Copy`,
+      elements: clonedElements,
+      camera: { ...source.camera },
+      background: source.background,
+    };
+    const nextPages = [...synced.slice(0, idx + 1), copy, ...synced.slice(idx + 1)];
+    set({
+      pages: nextPages,
+      activePageId: nextId,
+      elements: clonedElements,
+      camera: copy.camera,
+      pageBackground: copy.background,
+      selectedIds: [],
+      history: [clonedElements],
+      historyIdx: 0,
+    });
+    scheduleSave();
+  },
+
+  reorderPage: (id, delta) => {
+    const current = get();
+    const { pages: synced } = getBoardDocument(current);
+    const idx = synced.findIndex((p) => p.id === id);
+    const target = idx + delta;
+    if (idx === -1 || target < 0 || target >= synced.length) return;
+    const nextPages = [...synced];
+    [nextPages[idx], nextPages[target]] = [nextPages[target], nextPages[idx]];
+    set({ pages: nextPages });
+    scheduleSave();
+  },
+
   deletePage: (id) => {
     const { pages, activePageId } = get();
     if (pages.length <= 1 || !pages.some((page) => page.id === id)) return;
@@ -430,12 +503,70 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     scheduleSave();
   },
 
+  copySelected: () => {
+    const { elements, selectedIds, activePageId } = get();
+    if (selectedIds.length === 0) return 0;
+    const selSet = new Set(selectedIds);
+    const selected = elements.filter((el) => selSet.has(el.id));
+    if (selected.length === 0) return 0;
+    const snapshot = duplicateElements(selected, 0, elements);
+    set({ clipboard: snapshot, clipboardSourcePageId: activePageId, pasteCount: 0 });
+    return snapshot.length;
+  },
+
+  cutSelected: () => {
+    const copied = get().copySelected();
+    if (copied === 0) return 0;
+    const { elements, selectedIds } = get();
+    const next = deleteElements(elements, new Set(selectedIds));
+    get().setElements(next, true);
+    get().setSelectedIds([]);
+    return copied;
+  },
+
+  pasteClipboard: (viewportCenter) => {
+    const { clipboard, clipboardSourcePageId, pasteCount, activePageId, elements } = get();
+    if (clipboard.length === 0) return 0;
+    const samePage = clipboardSourcePageId === activePageId;
+    const step = 24 * (samePage ? pasteCount + 1 : pasteCount);
+    let copies = duplicateElements(clipboard, samePage ? step : 0, samePage ? elements : clipboard);
+    if (!samePage && viewportCenter && copies.length > 0) {
+      let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+      for (const el of copies) {
+        const b = getBounds(el);
+        minX = Math.min(minX, b.x);
+        minY = Math.min(minY, b.y);
+        maxX = Math.max(maxX, b.x + b.w);
+        maxY = Math.max(maxY, b.y + b.h);
+      }
+      const dx = Math.round(viewportCenter.x - (minX + maxX) / 2 + step);
+      const dy = Math.round(viewportCenter.y - (minY + maxY) / 2 + step);
+      copies = copies.map((el) => ({
+        ...el,
+        x: el.x + dx,
+        y: el.y + dy,
+        x2: el.x2 === undefined ? undefined : el.x2 + dx,
+        y2: el.y2 === undefined ? undefined : el.y2 + dy,
+        points: el.points?.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+      }));
+    }
+    const nextElements = cloneLayoutDraft([...elements, ...copies]);
+    enforceFrameZOrder(nextElements);
+    applyAutoLayout(nextElements);
+    get().setElements(nextElements, true);
+    const copyIds = new Set(copies.map((el) => el.id));
+    const topIds = copies.filter((el) => !el.parentFrameId || !copyIds.has(el.parentFrameId)).map((el) => el.id);
+    set({ selectedIds: topIds.length > 0 ? topIds : copies.map((el) => el.id), pasteCount: pasteCount + 1 });
+    return copies.length;
+  },
+
   restoreBoard: (board) => {
     const activePage = board.pages.find((page) => page.id === board.activePageId);
     if (!activePage) return;
     inactiveHistories.clear();
     set({
       ...board,
+      wireframeTheme: board.wireframeTheme ?? 'indigo',
       elements: activePage.elements,
       camera: activePage.camera,
       pageBackground: activePage.background,
@@ -520,6 +651,7 @@ async function hydrate() {
     hasSavedBoard = true;
     useBoardStore.setState({
       ...board,
+      wireframeTheme: board.wireframeTheme ?? 'indigo',
       camera: page.camera,
       elements: page.elements,
       pageBackground: page.background,

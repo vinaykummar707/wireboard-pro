@@ -14,7 +14,6 @@ import {
   ModalOverlay,
   Popover,
   SearchField,
-  Select,
   Slider,
   SliderThumb,
   SliderTrack,
@@ -27,9 +26,9 @@ import {
 function ControlTooltip({ text, children }: { text?: string; children: React.ReactElement }) {
   if (!text) return children;
   return (
-    <TooltipTrigger delay={450} closeDelay={0}>
+    <TooltipTrigger delay={200} closeDelay={0}>
       {children}
-      <Tooltip className="pointer-events-none z-[60] max-w-56 rounded-md bg-[#24242b] px-2.5 py-1.5 text-xs font-medium text-white shadow-md">
+      <Tooltip offset={8} shouldFlip className="pointer-events-none z-[60] max-w-56 rounded-md bg-[#24242b] px-2.5 py-1.5 text-xs font-medium text-white shadow-md">
         {text}
       </Tooltip>
     </TooltipTrigger>
@@ -247,7 +246,7 @@ export const AriaModal: React.FC<AriaModalProps> = ({
     isDismissable={role !== 'alertdialog'}
     className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
   >
-    <Modal className={`w-full max-w-sm rounded-2xl border p-5 shadow-2xl outline-none ${className}`}>
+    <Modal className={`w-full max-w-sm select-none rounded-2xl border p-5 shadow-2xl outline-none ${className}`}>
       <Dialog aria-label={label} role={role} aria-describedby={descriptionId} className="outline-none">
         {heading && <Heading slot="title" level={2} className="break-words text-base font-bold">{heading}</Heading>}
         {children}
@@ -298,10 +297,11 @@ export const AriaPopover: React.FC<AriaPopoverProps> = ({
       </Button>
     </ControlTooltip>
     <Popover
+      isNonModal
       placement={placement}
       offset={offset}
       containerPadding={16}
-      className={`z-50 rounded-2xl border p-3 shadow-xl outline-none ${
+      className={`z-50 select-none rounded-2xl border p-3 shadow-xl outline-none ${
         isDark
           ? 'border-[#34343f] bg-[#232329] text-[#e3e3ea]'
           : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
@@ -344,14 +344,7 @@ export const AriaSelect: React.FC<AriaSelectProps> = ({
   triggerClassName = '',
   placement = 'top',
 }) => (
-  <Select
-    aria-label={ariaLabel || title}
-    selectedKey={selectedKey}
-    onSelectionChange={(key) => {
-      if (key !== null && key !== undefined) onSelectionChange(String(key));
-    }}
-    className="inline-flex shrink-0"
-  >
+  <DialogTrigger>
     <ControlTooltip text={title ?? ariaLabel}>
       <Button
         aria-label={ariaLabel || title}
@@ -361,46 +354,64 @@ export const AriaSelect: React.FC<AriaSelectProps> = ({
       </Button>
     </ControlTooltip>
     <Popover
+      isNonModal
       placement={placement}
       offset={10}
-      className={`z-50 min-w-[164px] rounded-xl border p-1.5 shadow-xl outline-none ${
+      className={`z-50 min-w-[164px] select-none rounded-xl border p-1.5 shadow-xl outline-none ${
         isDark
           ? 'border-[#34343f] bg-[#232329] text-[#e3e3ea]'
           : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
       }`}
     >
-      <ListBox className="flex flex-col gap-0.5 outline-none">
-        {items.map((item) => (
-          <ListBoxItem
-            key={item.id}
-            id={item.id}
-            textValue={item.label}
-            className={({ isFocused, isSelected }) =>
-              `flex cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs outline-none transition ${
-                isSelected
-                  ? 'bg-[#6965db] font-semibold text-white shadow-xs'
-                  : isFocused
-                  ? isDark
-                    ? 'bg-[#2e2e37] text-white'
-                    : 'bg-[#f1f0ff] text-[#1b1b1f]'
-                  : ''
-              }`
-            }
+      <Dialog aria-label={ariaLabel || title} className="outline-none">
+        {({ close }) => (
+          <ListBox
+            aria-label={ariaLabel || title}
+            selectionMode="single"
+            selectedKeys={new Set([selectedKey])}
+            onSelectionChange={(keys) => {
+              if (keys === 'all') return;
+              const first = keys.values().next().value;
+              if (first !== undefined) {
+                onSelectionChange(String(first));
+                close();
+              }
+            }}
+            className="flex flex-col gap-0.5 outline-none"
           >
-            {({ isSelected }) => (
-              <>
-                <span className="flex items-center gap-2" style={item.style}>
-                  {item.icon && <span className="flex h-4 w-5 shrink-0 items-center justify-center">{item.icon}</span>}
-                  <span>{item.label}</span>
-                </span>
-                {isSelected && <span className="text-[11px] font-bold">✓</span>}
-              </>
-            )}
-          </ListBoxItem>
-        ))}
-      </ListBox>
+            {items.map((item) => (
+              <ListBoxItem
+                key={item.id}
+                id={item.id}
+                textValue={item.label}
+                className={({ isFocused, isSelected }) =>
+                  `flex cursor-pointer items-center justify-between gap-2.5 rounded-lg px-2.5 py-1.5 text-xs outline-none transition ${
+                    isSelected
+                      ? 'bg-[#6965db] font-semibold text-white shadow-xs'
+                      : isFocused
+                      ? isDark
+                        ? 'bg-[#2e2e37] text-white'
+                        : 'bg-[#f1f0ff] text-[#1b1b1f]'
+                      : ''
+                  }`
+                }
+              >
+                {({ isSelected }) => (
+                  <>
+                    <span className="flex items-center gap-2" style={item.style}>
+                      {item.icon && <span className="flex h-4 w-5 shrink-0 items-center justify-center">{item.icon}</span>}
+                      <span>{item.label}</span>
+                    </span>
+                    {isSelected && <span className="text-[11px] font-bold">✓</span>}
+                  </>
+                )}
+              </ListBoxItem>
+            ))}
+          </ListBox>
+        )}
+      </Dialog>
     </Popover>
-  </Select>
+  </DialogTrigger>
 );
 
 export interface AriaMenuItem {

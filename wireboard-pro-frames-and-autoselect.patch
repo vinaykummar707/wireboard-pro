@@ -1,0 +1,1164 @@
+From 146b74af9efcdd63fa7ba0ae36a045c10cf05e42 Mon Sep 17 00:00:00 2001
+From: WireBoard Pro QA Bot <qa@wireboard-pro.local>
+Date: Fri, 1 Jan 2027 01:23:57 +0000
+Subject: [PATCH] feat: fix frame parenting, z-order, duplication, clipping,
+ frame actions, and auto-select new elements
+
+---
+ src/App.tsx                         |  14 +-
+ src/components/CanvasStage.tsx      | 265 ++++++++++++++++++++++------
+ src/components/ElementInspector.tsx |  67 ++++++-
+ src/components/LayersPanel.tsx      |   9 +-
+ src/store/useBoardStore.ts          |   9 +-
+ src/utils/autoLayout.ts             | 217 ++++++++++++++++++++++-
+ src/utils/boardElements.ts          |  40 ++++-
+ src/utils/exportPdf.ts              |  15 +-
+ src/utils/exportPng.ts              |  15 +-
+ src/utils/exportSvg.ts              |  29 ++-
+ src/utils/geometry.ts               |  23 ++-
+ 11 files changed, 615 insertions(+), 88 deletions(-)
+
+diff --git a/src/App.tsx b/src/App.tsx
+index 5a3348c..19df51d 100644
+--- a/src/App.tsx
++++ b/src/App.tsx
+@@ -46,7 +46,7 @@ import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
+ import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
+ import { getDescendantIds } from './utils/autoLayout';
+ import { getBounds, screenToWorld } from './utils/geometry';
+-import { deleteElements } from './utils/boardElements';
++import { deleteElements , duplicateIntoBoard } from './utils/boardElements';
+ import { AriaButton, AriaModal, AriaPopover, AriaSearch, AriaToggle, AriaToolbar } from './components/EditorUI';
+ import {
+   HAND_FONTS,
+@@ -384,6 +384,18 @@ export default function App() {
+         }
+         return;
+       }
++      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && st.selectedIds.length > 0) {
++        e.preventDefault();
++        stageRef.current?.cancelPointer();
++        const selSet = new Set(st.selectedIds);
++        const selEls = st.elements.filter((el) => selSet.has(el.id) && !el.locked);
++        if (selEls.length > 0) {
++          const res = duplicateIntoBoard(st.elements, selEls, 24);
++          st.setElements(res.elements, true);
++          st.setSelectedIds(res.topIds);
++        }
++        return;
++      }
+       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') {
+         e.preventDefault();
+         stageRef.current?.cancelPointer();
+diff --git a/src/components/CanvasStage.tsx b/src/components/CanvasStage.tsx
+index da9ba18..140478f 100644
+--- a/src/components/CanvasStage.tsx
++++ b/src/components/CanvasStage.tsx
+@@ -7,8 +7,8 @@ import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '
+ import { CanvasImageCache } from '../utils/canvasImageCache';
+ import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
+ import { prepareAlignmentGuides } from '../utils/alignmentGuides';
+-import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, nudgeElements, stepElementOrder } from '../utils/boardElements';
+-import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
++import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
++import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
+ import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
+ import { getContrastTextColor } from '../theme/tokens';
+ 
+@@ -600,19 +600,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+         }
+       }
+ 
+-      // Index frames that clip overflowing children
+-      const clippingFrames = new Map<string, { bounds: Bounds; radius: number }>();
+-      for (let i = 0; i < els.length; i++) {
+-        const el = els[i];
+-        if (el.type === 'frame' && !el.hidden && (el.clipContent ?? Boolean(el.autoLayout?.enabled))) {
+-          clippingFrames.set(el.id, { bounds: getBounds(el), radius: el.radius !== undefined ? el.radius : 12 });
+-        }
+-      }
++      const renderById = new Map<string, CanvasElement>();
++      for (let i = 0; i < els.length; i++) renderById.set(els[i].id, els[i]);
+ 
+-      // Draw only elements inside the visible viewport (viewport culling)
++      // Draw only elements inside the visible viewport (viewport culling) with multi-level Frame clipping
+       for (let i = 0; i < els.length; i++) {
+         const el = els[i];
+-        if (el.hidden || el.containerOnly || erased?.has(el.id)) continue;
++        if (el.containerOnly || erased?.has(el.id) || isEffectivelyHidden(el, renderById)) continue;
+         const useCache = cacheMode === 'committed' || (cacheMode === 'move' && !interaction.move.mutable.has(el.id)) ||
+           (cacheMode === 'shape' && el.id !== interaction.id);
+         let b = useCache ? boundsCache.get(el) : undefined;
+@@ -622,14 +616,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+         }
+         if (b.x + b.w < viewMinX || b.x > viewMaxX || b.y + b.h < viewMinY || b.y > viewMaxY) continue;
+         if (el.type.startsWith('wf-mf-')) loadMidFi();
+-        const clipFrame = el.parentFrameId ? clippingFrames.get(el.parentFrameId) : undefined;
+-        if (clipFrame) {
++        const clipChain = el.parentFrameId ? getAncestorClipChain(el, renderById) : [];
++        if (clipChain.length > 0) {
+           ctx.save();
+-          roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
+-          ctx.clip();
++          for (const clipFrame of clipChain) {
++            roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
++            ctx.clip();
++          }
+         }
+         drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
+-        if (clipFrame) ctx.restore();
++        if (clipChain.length > 0) ctx.restore();
+       }
+       ctx.restore();
+ 
+@@ -786,21 +782,38 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+           ctx.fill();
+           ctx.stroke();
+           ctx.setLineDash([]);
+-          // Insertion bar
+-          const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
+-          const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
+-          ctx.strokeStyle = '#6965db';
+-          ctx.lineWidth = 3;
+-          ctx.lineCap = 'round';
+-          ctx.beginPath();
+-          ctx.moveTo(p1.x, p1.y);
+-          ctx.lineTo(p2.x, p2.y);
+-          ctx.stroke();
+-          ctx.fillStyle = '#6965db';
+-          ctx.beginPath();
+-          ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
+-          ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
+-          ctx.fill();
++          if (dt.indicator) {
++            // Auto Layout insertion bar
++            const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
++            const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
++            ctx.strokeStyle = '#6965db';
++            ctx.lineWidth = 3;
++            ctx.lineCap = 'round';
++            ctx.beginPath();
++            ctx.moveTo(p1.x, p1.y);
++            ctx.lineTo(p2.x, p2.y);
++            ctx.stroke();
++            ctx.fillStyle = '#6965db';
++            ctx.beginPath();
++            ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
++            ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
++            ctx.fill();
++          } else {
++            // Freeform Frame drop badge
++            const badgeText = 'Drop inside frame';
++            ctx.font = '600 11px Inter, system-ui, sans-serif';
++            const bw = ctx.measureText(badgeText).width + 16;
++            const bx = (ftl.x + fbr.x) / 2 - bw / 2;
++            const by = ftl.y + 8;
++            ctx.fillStyle = '#6965db';
++            ctx.beginPath();
++            ctx.roundRect(bx, by, bw, 20, 6);
++            ctx.fill();
++            ctx.fillStyle = '#ffffff';
++            ctx.textAlign = 'center';
++            ctx.textBaseline = 'middle';
++            ctx.fillText(badgeText, bx + bw / 2, by + 10.5);
++          }
+           ctx.restore();
+         }
+       }
+@@ -936,7 +949,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+     }
+     const updated = { ...session.element, text: editText, h: nextH };
+     if (session.isNew) {
+-      current.setElements([...current.elements, updated], true);
++      const byId = new Map(current.elements.map((e) => [e.id, e]));
++      const ub = getBounds(updated);
++      const ucx = ub.x + ub.w / 2;
++      const ucy = ub.y + ub.h / 2;
++      const targetFrame = [...current.elements].reverse().find((el) => {
++        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
++        const fb = getBounds(el);
++        return ucx >= fb.x && ucx <= fb.x + fb.w && ucy >= fb.y && ucy <= fb.y + fb.h;
++      });
++      if (targetFrame) updated.parentFrameId = targetFrame.id;
++      const next = cloneLayoutDraft([...current.elements, updated]);
++      enforceFrameZOrder(next);
++      if (targetFrame) applyAutoLayout(next);
++      current.setElements(next, true);
+       current.setSelectedIds([updated.id]);
+       current.setTool('select');
+     } else {
+@@ -1458,7 +1484,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+     cancelGesture(false);
+     if (!base || base.pageId !== current.activePageId || base.elements !== current.elements) return;
+     if (ink) {
+-      current.setElements([...current.elements, ink], true);
++      const byId = new Map(current.elements.map((e) => [e.id, e]));
++      const ib = getBounds(ink);
++      const icx = ib.x + ib.w / 2;
++      const icy = ib.y + ib.h / 2;
++      const targetFrame = [...current.elements].reverse().find((el) => {
++        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
++        const fb = getBounds(el);
++        return icx >= fb.x && icx <= fb.x + fb.w && icy >= fb.y && icy <= fb.y + fb.h;
++      });
++      if (targetFrame) ink.parentFrameId = targetFrame.id;
++      const next = [...current.elements, ink];
++      enforceFrameZOrder(next);
++      current.setElements(next, true);
++      current.setSelectedIds([ink.id]);
+       elsRef.current = useBoardStore.getState().elements;
+       return;
+     }
+@@ -1478,6 +1517,29 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+         } else {
+           normalizeBox(element);
+           if (element.w <= 0 || element.h <= 0) return;
++          committed = cloneLayoutDraft(committed, new Set([element.id]));
++          const drawnEl = committed.find((e) => e.id === element.id) ?? element;
++          if (drawnEl.type === 'frame') {
++            // Adopt loose elements enclosed by the newly drawn Frame and keep them in front of it
++            adoptFrameChildren(committed, drawnEl.id);
++            enforceFrameZOrder(committed);
++          } else {
++            const byId = new Map(committed.map((e) => [e.id, e]));
++            const eb = getBounds(drawnEl);
++            const ecx = eb.x + eb.w / 2;
++            const ecy = eb.y + eb.h / 2;
++            const targetFrame = [...committed].reverse().find((el) => {
++              if (el.id === drawnEl.id || el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
++              const fb = getBounds(el);
++              return ecx >= fb.x && ecx <= fb.x + fb.w && ecy >= fb.y && ecy <= fb.y + fb.h;
++            });
++            if (targetFrame) {
++              drawnEl.parentFrameId = targetFrame.id;
++              if (targetFrame.autoLayout?.enabled) drawnEl.layoutPosition = 'flow';
++              enforceFrameZOrder(committed);
++              applyAutoLayout(committed);
++            }
++          }
+         }
+       }
+       if (it?.type === 'move') {
+@@ -1488,30 +1550,52 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+         });
+         if (activeDrop && topMovedIds.length > 0) {
+           const moved = new Set(topMovedIds);
+-          committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
++          if (activeDrop.kind === 'auto-layout') {
++            committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
++          } else {
++            // Drop into a regular freeform Frame: parent elements and keep them above the Frame in z-order
++            committed = cloneLayoutDraft(committed, moved);
++            for (const el of committed) {
++              if (!moved.has(el.id) || el.locked || el.id === activeDrop.frameId) continue;
++              if (el.type === 'line' || el.type === 'arrow') continue;
++              el.parentFrameId = activeDrop.frameId;
++              delete el.layoutPosition;
++            }
++            enforceFrameZOrder(committed);
++            applyAutoLayout(committed);
++          }
+         } else {
+-          // Detach children dragged outside their Auto Layout parent frame
++          // Detach children dragged outside ANY parent frame (regular or Auto Layout)
+           let needsReflow = false;
++          let zOrderChanged = false;
+           for (const id of topMovedIds) {
+             const el = byId.get(id);
+-            if (!el || !el.parentFrameId || el.layoutPosition === 'absolute') continue;
++            if (!el || !el.parentFrameId) continue;
+             const parent = byId.get(el.parentFrameId);
+-            if (!parent || !parent.autoLayout?.enabled) continue;
++            if (!parent) {
++              detachFromFrame(el);
++              zOrderChanged = true;
++              continue;
++            }
+             const pb = getBounds(parent);
+             const eb = getBounds(el);
+             const cx = eb.x + eb.w / 2;
+             const cy = eb.y + eb.h / 2;
+             const pad = 16;
+-            if (cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad) {
++            const outside = cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad;
++            if (outside) {
+               detachFromFrame(el);
+-              needsReflow = true;
+-            } else {
++              zOrderChanged = true;
++              if (parent.autoLayout?.enabled) needsReflow = true;
++            } else if (parent.autoLayout?.enabled && el.layoutPosition !== 'absolute') {
+               needsReflow = true;
+             }
+           }
+-          if (needsReflow) {
++          if (needsReflow || zOrderChanged) {
+             committed = cloneLayoutDraft(committed);
+-            applyAutoLayout(committed);
++            enforceFrameZOrder(committed);
++            if (needsReflow) applyAutoLayout(committed);
++            else syncBoundConnectors(committed);
+           } else {
+             syncBoundConnectors(connectors, byId);
+           }
+@@ -1523,8 +1607,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+       useBoardStore.getState().setElements(committed, true);
+       if (it.type === 'move' && Array.isArray(it.clonedSelectionIds)) {
+         useBoardStore.getState().setSelectedIds(it.clonedSelectionIds);
+-      } else if (it.type === 'draw' && it.quickConnect) {
+-        useBoardStore.getState().setSelectedIds([it.id]);
++      } else if (it.type === 'draw') {
++        useBoardStore.getState().setSelectedIds([it.element.id]);
+       }
+       elsRef.current = useBoardStore.getState().elements;
+       if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
+@@ -1684,6 +1768,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+             });
+             if (targetFrame) element.parentFrameId = targetFrame.id;
+             const next = [...current.elements, element];
++            enforceFrameZOrder(next);
+             if (targetFrame) applyAutoLayout(next);
+             current.setElements(next, true);
+             current.setSelectedIds([element.id]);
+@@ -1879,14 +1964,82 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+                   </button>
+                 )}
+                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
+-                  const copies = duplicateElements(selList, 24, st.elements);
+-                  st.setElements([...st.elements, ...copies], true);
+-                  st.setSelectedIds(copies.map((c) => c.id));
++                  const res = duplicateIntoBoard(st.elements, selList, 24);
++                  st.setElements(res.elements, true);
++                  st.setSelectedIds(res.topIds);
+                   setContextMenu(null);
+                 }}>
+                   <span>Duplicate</span>
++                  <span className="opacity-50">Ctrl+D</span>
+                 </button>
+                 <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
++                <button type="button" role="menuitem" className={itemCls} onClick={() => {
++                  const res = wrapSelectionInFrame(st.elements, selSet);
++                  if (res) {
++                    st.setElements(res.elements, true);
++                    st.setSelectedIds([res.frame.id]);
++                  }
++                  setContextMenu(null);
++                }}>
++                  <span>Wrap in Frame</span>
++                </button>
++                {selList.length === 1 && selList[0].type === 'frame' && (
++                  <>
++                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
++                      const draft = cloneLayoutDraft(st.elements, selSet);
++                      if (fitFrameToChildren(draft, selList[0].id)) {
++                        st.setElements(draft, true);
++                      }
++                      setContextMenu(null);
++                    }}>
++                      <span>Resize Frame to Fit</span>
++                    </button>
++                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
++                      const res = unwrapFrame(st.elements, selList[0].id);
++                      if (res) {
++                        st.setElements(res.elements, true);
++                        st.setSelectedIds(res.childIds);
++                      }
++                      setContextMenu(null);
++                    }}>
++                      <span>Unwrap Frame (Keep Items)</span>
++                    </button>
++                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
++                      const frame = selList[0];
++                      const desc = getDescendantIds(st.elements, frame.id);
++                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
++                      setContextMenu(null);
++                      const { exportElementsToPng } = await import('../utils/exportPng');
++                      const blob = await exportElementsToPng(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
++                      const url = URL.createObjectURL(blob);
++                      const a = document.createElement('a');
++                      a.href = url;
++                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.png`;
++                      a.click();
++                      setTimeout(() => URL.revokeObjectURL(url), 1000);
++                    }}>
++                      <span>Export Frame as PNG</span>
++                    </button>
++                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
++                      const frame = selList[0];
++                      const desc = getDescendantIds(st.elements, frame.id);
++                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
++                      setContextMenu(null);
++                      const { exportElementsToSvg } = await import('../utils/exportSvg');
++                      const svg = exportElementsToSvg(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
++                      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
++                      const url = URL.createObjectURL(blob);
++                      const a = document.createElement('a');
++                      a.href = url;
++                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.svg`;
++                      a.click();
++                      setTimeout(() => URL.revokeObjectURL(url), 1000);
++                    }}>
++                      <span>Export Frame as SVG</span>
++                    </button>
++                  </>
++                )}
++                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                   st.setElements(stepElementOrder(st.elements, selSet, 'forward'), true);
+                   setContextMenu(null);
+@@ -1900,20 +2053,30 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
+                   <span>Send Backward</span>
+                 </button>
+                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
+-                  st.setElements([...st.elements.filter((el) => !selSet.has(el.id)), ...selList], true);
++                  const next = [...st.elements.filter((el) => !selSet.has(el.id)), ...selList];
++                  enforceFrameZOrder(next);
++                  st.setElements(next, true);
+                   setContextMenu(null);
+                 }}>
+                   <span>Bring to Front</span>
+                 </button>
+                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
+-                  st.setElements([...selList, ...st.elements.filter((el) => !selSet.has(el.id))], true);
++                  const next = [...selList, ...st.elements.filter((el) => !selSet.has(el.id))];
++                  enforceFrameZOrder(next);
++                  st.setElements(next, true);
+                   setContextMenu(null);
+                 }}>
+                   <span>Send to Back</span>
+                 </button>
+                 <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
+-                  st.setElements(st.elements.map((el) => (selSet.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
++                  const cascade = new Set<string>(selSet);
++                  for (const el of selList) {
++                    if (el.type === 'frame') {
++                      for (const d of getDescendantIds(st.elements, el.id)) cascade.add(d);
++                    }
++                  }
++                  st.setElements(st.elements.map((el) => (cascade.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
+                   setContextMenu(null);
+                 }}>
+                   <span>{allLocked ? 'Unlock' : 'Lock'}</span>
+diff --git a/src/components/ElementInspector.tsx b/src/components/ElementInspector.tsx
+index 1a5e8bf..06a5813 100644
+--- a/src/components/ElementInspector.tsx
++++ b/src/components/ElementInspector.tsx
+@@ -86,8 +86,8 @@ import { useBoardStore } from '../store/useBoardStore';
+ import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
+ import { makeEl } from '../data/templates';
+ import { getBounds, isEditableText, LABELED_SHAPE_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
+-import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
+-import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
++import { cloneElements, cloneLayoutDraft, detachFromFrame, duplicateIntoBoard, stepElementOrder } from '../utils/boardElements';
++import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, enforceFrameZOrder, fitFrameToChildren, getDescendantIds, reorderChildInFrame, unwrapFrame } from '../utils/autoLayout';
+ import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
+ import {
+   HAND_FONTS,
+@@ -1428,6 +1428,38 @@ export const ElementInspector = memo(function ElementInspector({
+                     <span className="font-mono text-[10px] opacity-60">{preset.sub}</span>
+                   </AriaButton>
+                 ))}
++                {selectedEl?.type === 'frame' && (
++                  <div className="mt-1 flex items-center gap-1 border-t border-current/10 pt-2">
++                    <AriaButton
++                      onPress={() => {
++                        const cur = useBoardStore.getState();
++                        const draft = cloneLayoutDraft(cur.elements, new Set([selectedEl.id]));
++                        if (fitFrameToChildren(draft, selectedEl.id)) {
++                          store.setElements(draft, true);
++                        }
++                        close();
++                      }}
++                      title="Resize frame tightly around its contents"
++                      className={`h-8 flex-1 rounded-lg px-2 text-[11px] font-semibold ${hoverItem}`}
++                    >
++                      Fit to Content
++                    </AriaButton>
++                    <AriaButton
++                      onPress={() => {
++                        const res = unwrapFrame(useBoardStore.getState().elements, selectedEl.id);
++                        if (res) {
++                          store.setElements(res.elements, true);
++                          store.setSelectedIds(res.childIds);
++                        }
++                        close();
++                      }}
++                      title="Remove frame shell and keep children on canvas"
++                      className={`h-8 rounded-lg px-2 text-[11px] font-semibold text-rose-500 ${hoverItem}`}
++                    >
++                      Unwrap
++                    </AriaButton>
++                  </div>
++                )}
+               </div>
+             );
+           }}
+@@ -2008,7 +2040,16 @@ export const ElementInspector = memo(function ElementInspector({
+               <>
+                 <AriaToggle
+                   isSelected={allLocked}
+-                  onChange={() => store.setElements(useBoardStore.getState().elements.map((e) => (selSet.has(e.id) ? { ...e, locked: !allLocked } : e)), true)}
++                  onChange={() => {
++                    const all = useBoardStore.getState().elements;
++                    const cascade = new Set<string>(selSet);
++                    for (const el of selList) {
++                      if (el.type === 'frame') {
++                        for (const d of getDescendantIds(all, el.id)) cascade.add(d);
++                      }
++                    }
++                    store.setElements(all.map((e) => (cascade.has(e.id) ? { ...e, locked: !allLocked } : e)), true);
++                  }}
+                   title={allLocked ? 'Unlock' : 'Lock'}
+                   aria-label={allLocked ? 'Unlock selected' : 'Lock selected'}
+                   className={`h-10 w-10 shrink-0 rounded-xl ${allLocked ? activePill : hoverItem}`}
+@@ -2018,11 +2059,11 @@ export const ElementInspector = memo(function ElementInspector({
+                 <AriaButton
+                   onPress={() => {
+                     const all = useBoardStore.getState().elements;
+-                    const copies = duplicateElements(selList, 24, all);
+-                    store.setElements([...all, ...copies], true);
+-                    store.setSelectedIds(copies.map((c) => c.id));
++                    const res = duplicateIntoBoard(all, selList, 24);
++                    store.setElements(res.elements, true);
++                    store.setSelectedIds(res.topIds);
+                   }}
+-                  title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate'}
++                  title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate (Ctrl+D)'}
+                   aria-label={selectedIds.length > 1 ? `Duplicate ${selectedIds.length} selected elements` : 'Duplicate element'}
+                   className={iconBtn}
+                 >
+@@ -2051,7 +2092,11 @@ export const ElementInspector = memo(function ElementInspector({
+                   <IconChevronDown size={20} stroke={2} />
+                 </AriaButton>
+                 <AriaButton
+-                  onPress={() => store.setElements([...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList], true)}
++                  onPress={() => {
++                    const next = [...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList];
++                    enforceFrameZOrder(next);
++                    store.setElements(next, true);
++                  }}
+                   title="Bring to front"
+                   aria-label="Bring to front"
+                   className={iconBtn}
+@@ -2059,7 +2104,11 @@ export const ElementInspector = memo(function ElementInspector({
+                   <IconArrowUp size={20} stroke={2} />
+                 </AriaButton>
+                 <AriaButton
+-                  onPress={() => store.setElements([...selList, ...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id))], true)}
++                  onPress={() => {
++                    const next = [...selList, ...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id))];
++                    enforceFrameZOrder(next);
++                    store.setElements(next, true);
++                  }}
+                   title="Send to back"
+                   aria-label="Send to back"
+                   className={iconBtn}
+diff --git a/src/components/LayersPanel.tsx b/src/components/LayersPanel.tsx
+index 0496e7d..1792bd2 100644
+--- a/src/components/LayersPanel.tsx
++++ b/src/components/LayersPanel.tsx
+@@ -13,7 +13,7 @@ import {
+ import { useShallow } from 'zustand/react/shallow';
+ import type { CanvasElement } from '../types/canvas';
+ import { useBoardStore } from '../store/useBoardStore';
+-import { applyAutoLayout, getDescendantIds } from '../utils/autoLayout';
++import { applyAutoLayout, enforceFrameZOrder, getDescendantIds } from '../utils/autoLayout';
+ import { cloneLayoutDraft, detachFromFrame } from '../utils/boardElements';
+ import { isEditableText, syncBoundConnectors } from '../utils/geometry';
+ import type { CanvasStageHandle } from './CanvasStage';
+@@ -110,7 +110,11 @@ const LayerRow = memo(function LayerRow({
+   const state = [hidden && 'hidden', locked && 'locked', autoLayout?.enabled && 'Auto Layout', parentFrameId && 'in frame'].filter(Boolean).join(', ');
+   const update = (patch: Pick<CanvasElement, 'hidden' | 'locked'>) => {
+     const { elements, setElements } = useBoardStore.getState();
+-    setElements(elements.map((item) => item.id === id ? { ...item, ...patch } : item), true);
++    const targetIds = new Set<string>([id]);
++    if (element.type === 'frame' && ('hidden' in patch || 'locked' in patch)) {
++      for (const d of getDescendantIds(elements, id)) targetIds.add(d);
++    }
++    setElements(elements.map((item) => (targetIds.has(item.id) ? { ...item, ...patch } : item)), true);
+   };
+   const rowRef = useCallback((button: HTMLButtonElement | null) => register(id, button), [id, register]);
+   const indentPx = Math.min(depth, 4) * 14;
+@@ -382,6 +386,7 @@ export const LayersPanel = memo(function LayersPanel({
+     const destIdx = withoutMoved.findIndex((el) => el.id === targetId);
+     const insertAt = destIdx === -1 ? withoutMoved.length : destIdx + 1;
+     withoutMoved.splice(insertAt, 0, moved);
++    enforceFrameZOrder(withoutMoved);
+     applyAutoLayout(withoutMoved);
+     syncBoundConnectors(withoutMoved);
+     setElements(withoutMoved, true);
+diff --git a/src/store/useBoardStore.ts b/src/store/useBoardStore.ts
+index 6dec910..81b87d0 100644
+--- a/src/store/useBoardStore.ts
++++ b/src/store/useBoardStore.ts
+@@ -16,7 +16,8 @@ import { readPersistedBoard, type PersistedBoard } from './boardStorage';
+ import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
+ import { createIndexedBoardStorage } from './indexedBoardPersistence';
+ import { shareElements } from './shareElements';
+-import { deleteElements, duplicateElements } from '../utils/boardElements';
++import { cloneLayoutDraft, deleteElements, duplicateElements } from '../utils/boardElements';
++import { applyAutoLayout, enforceFrameZOrder } from '../utils/autoLayout';
+ import { getBounds } from '../utils/geometry';
+ 
+ const storage = createIndexedBoardStorage();
+@@ -515,7 +516,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
+     if (clipboard.length === 0) return 0;
+     const samePage = clipboardSourcePageId === activePageId;
+     const step = 24 * (samePage ? pasteCount + 1 : pasteCount);
+-    let copies = duplicateElements(clipboard, samePage ? step : 0, clipboard);
++    let copies = duplicateElements(clipboard, samePage ? step : 0, samePage ? elements : clipboard);
+     if (!samePage && viewportCenter && copies.length > 0) {
+       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+       for (const el of copies) {
+@@ -536,7 +537,9 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
+         points: el.points?.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
+       }));
+     }
+-    const nextElements = [...elements, ...copies];
++    const nextElements = cloneLayoutDraft([...elements, ...copies]);
++    enforceFrameZOrder(nextElements);
++    applyAutoLayout(nextElements);
+     get().setElements(nextElements, true);
+     const copyIds = new Set(copies.map((el) => el.id));
+     const topIds = copies.filter((el) => !el.parentFrameId || !copyIds.has(el.parentFrameId)).map((el) => el.id);
+diff --git a/src/utils/autoLayout.ts b/src/utils/autoLayout.ts
+index 5bb49bc..2997cbc 100644
+--- a/src/utils/autoLayout.ts
++++ b/src/utils/autoLayout.ts
+@@ -1,4 +1,5 @@
+-import type { CanvasElement, FrameAutoLayout } from '../types/canvas';
++import type { Bounds, CanvasElement, FrameAutoLayout } from '../types/canvas';
++import { makeEl } from '../data/templates';
+ import { getBounds, syncBoundConnectors } from './geometry';
+ 
+ export const DEFAULT_AUTO_LAYOUT: FrameAutoLayout = {
+@@ -67,6 +68,179 @@ export function getDescendantIds(els: CanvasElement[], frameId: string): Set<str
+   return ids;
+ }
+ 
++/**
++ * Guarantees every Frame appears before (behind) all of its descendants in z-order
++ * while preserving the relative order of siblings and top-level elements.
++ */
++export function enforceFrameZOrder(els: CanvasElement[]): void {
++  const frameIds = new Set<string>();
++  for (const el of els) {
++    if (el.type === 'frame') frameIds.add(el.id);
++  }
++  if (frameIds.size === 0) return;
++
++  const childrenByParent = new Map<string, CanvasElement[]>();
++  const roots: CanvasElement[] = [];
++  for (const el of els) {
++    if (el.parentFrameId && frameIds.has(el.parentFrameId) && el.parentFrameId !== el.id) {
++      const list = childrenByParent.get(el.parentFrameId);
++      if (list) list.push(el);
++      else childrenByParent.set(el.parentFrameId, [el]);
++    } else {
++      roots.push(el);
++    }
++  }
++
++  const ordered: CanvasElement[] = [];
++  const visited = new Set<string>();
++  const emit = (el: CanvasElement) => {
++    if (visited.has(el.id)) return;
++    visited.add(el.id);
++    ordered.push(el);
++    const kids = childrenByParent.get(el.id);
++    if (kids) {
++      for (const k of kids) emit(k);
++    }
++  };
++  for (const r of roots) emit(r);
++  for (const el of els) emit(el);
++
++  for (let i = 0; i < ordered.length; i++) {
++    els[i] = ordered[i];
++  }
++}
++
++export function getAncestorClipChain(
++  el: CanvasElement,
++  byId: ReadonlyMap<string, CanvasElement>
++): { bounds: Bounds; radius: number }[] {
++  if (!el.parentFrameId) return [];
++  const chain: { bounds: Bounds; radius: number }[] = [];
++  const visited = new Set<string>([el.id]);
++  let curId: string | undefined = el.parentFrameId;
++  while (curId && !visited.has(curId)) {
++    visited.add(curId);
++    const parent = byId.get(curId);
++    if (!parent) break;
++    if (parent.type === 'frame' && !parent.hidden && (parent.clipContent ?? Boolean(parent.autoLayout?.enabled))) {
++      chain.push({ bounds: getBounds(parent), radius: parent.radius !== undefined ? parent.radius : 12 });
++    }
++    curId = parent.parentFrameId;
++  }
++  return chain.reverse();
++}
++
++export function isEffectivelyHidden(el: CanvasElement, byId: ReadonlyMap<string, CanvasElement>): boolean {
++  if (el.hidden) return true;
++  const visited = new Set<string>([el.id]);
++  let curId = el.parentFrameId;
++  while (curId && !visited.has(curId)) {
++    visited.add(curId);
++    const p = byId.get(curId);
++    if (!p) break;
++    if (p.hidden) return true;
++    curId = p.parentFrameId;
++  }
++  return false;
++}
++
++export function isEffectivelyLocked(el: CanvasElement, byId: ReadonlyMap<string, CanvasElement>): boolean {
++  if (el.locked) return true;
++  const visited = new Set<string>([el.id]);
++  let curId = el.parentFrameId;
++  while (curId && !visited.has(curId)) {
++    visited.add(curId);
++    const p = byId.get(curId);
++    if (!p) break;
++    if (p.locked) return true;
++    curId = p.parentFrameId;
++  }
++  return false;
++}
++
++export function fitFrameToChildren(els: CanvasElement[], frameId: string, pad = 24): boolean {
++  const frame = els.find((e) => e.id === frameId && e.type === 'frame');
++  if (!frame || frame.locked) return false;
++  const descIds = getDescendantIds(els, frameId);
++  const children = els.filter((e) => descIds.has(e.id) && !e.hidden);
++  if (children.length === 0) return false;
++  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
++  for (const child of children) {
++    const b = getBounds(child);
++    minX = Math.min(minX, b.x);
++    minY = Math.min(minY, b.y);
++    maxX = Math.max(maxX, b.x + b.w);
++    maxY = Math.max(maxY, b.y + b.h);
++  }
++  frame.x = Math.round(minX - pad);
++  frame.y = Math.round(minY - pad);
++  frame.w = Math.max(80, Math.round(maxX - minX + pad * 2));
++  frame.h = Math.max(60, Math.round(maxY - minY + pad * 2));
++  syncBoundConnectors(els);
++  return true;
++}
++
++export function wrapSelectionInFrame(els: CanvasElement[], selectedIds: ReadonlySet<string>, pad = 24): { elements: CanvasElement[]; frame: CanvasElement } | null {
++  const selected = els.filter((e) => selectedIds.has(e.id) && !e.locked && !e.hidden);
++  if (selected.length === 0) return null;
++  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
++  for (const el of selected) {
++    const b = getBounds(el);
++    minX = Math.min(minX, b.x);
++    minY = Math.min(minY, b.y);
++    maxX = Math.max(maxX, b.x + b.w);
++    maxY = Math.max(maxY, b.y + b.h);
++  }
++  const commonParent = selected.every((e) => e.parentFrameId && e.parentFrameId === selected[0].parentFrameId)
++    ? selected[0].parentFrameId
++    : undefined;
++  const frame = makeEl('frame', {
++    x: Math.round(minX - pad),
++    y: Math.round(minY - pad),
++    w: Math.max(120, Math.round(maxX - minX + pad * 2)),
++    h: Math.max(80, Math.round(maxY - minY + pad * 2)),
++    text: 'Frame',
++    ...(commonParent ? { parentFrameId: commonParent } : {}),
++  });
++  const next = els.map((el) => {
++    if (!selectedIds.has(el.id)) return el;
++    // Only reparent top-most selected elements (keep nested children attached to their selected inner frame)
++    if (el.parentFrameId && selectedIds.has(el.parentFrameId)) return el;
++    return { ...el, parentFrameId: frame.id };
++  });
++  const firstIdx = next.findIndex((el) => selectedIds.has(el.id));
++  const insertAt = firstIdx >= 0 ? firstIdx : next.length;
++  next.splice(insertAt, 0, frame);
++  enforceFrameZOrder(next);
++  applyAutoLayout(next);
++  return { elements: next, frame };
++}
++
++export function unwrapFrame(els: CanvasElement[], frameId: string): { elements: CanvasElement[]; childIds: string[] } | null {
++  const frame = els.find((e) => e.id === frameId && e.type === 'frame');
++  if (!frame || frame.locked) return null;
++  const childIds: string[] = [];
++  const next = els
++    .filter((el) => el.id !== frameId)
++    .map((el) => {
++      if (el.parentFrameId !== frameId) return el;
++      childIds.push(el.id);
++      const copy = { ...el };
++      if (frame.parentFrameId) {
++        copy.parentFrameId = frame.parentFrameId;
++      } else {
++        delete copy.parentFrameId;
++        delete copy.layoutPosition;
++        delete copy.alignSelf;
++        delete copy.flexGrow;
++      }
++      return copy;
++    });
++  enforceFrameZOrder(next);
++  applyAutoLayout(next);
++  return { elements: next, childIds };
++}
++
+ export function adoptFrameChildren(els: CanvasElement[], frameId: string) {
+   const frame = els.find((e) => e.id === frameId);
+   if (!frame) return;
+@@ -101,6 +275,7 @@ export function adoptFrameChildren(els: CanvasElement[], frameId: string) {
+       }
+     }
+   }
++  enforceFrameZOrder(els);
+ }
+ 
+ function getFrameDepth(byId: Map<string, CanvasElement>, el: CanvasElement): number {
+@@ -311,13 +486,17 @@ export function applyAutoLayout(els: CanvasElement[]) {
+     }
+   }
+ 
++  enforceFrameZOrder(els);
+   syncBoundConnectors(els, byId);
+ }
+ 
+ export interface DropTargetInfo {
++  kind: 'auto-layout' | 'freeform';
+   frameId: string;
++  frameBounds: Bounds;
++  frameRadius: number;
+   insertIndex: number;
+-  indicator: { x1: number; y1: number; x2: number; y2: number };
++  indicator?: { x1: number; y1: number; x2: number; y2: number };
+ }
+ 
+ export function computeDropTarget(
+@@ -326,11 +505,21 @@ export function computeDropTarget(
+   wx: number,
+   wy: number
+ ): DropTargetInfo | null {
+-  // Prefer topmost Auto Layout frame containing (wx, wy)
++  // Skip connectors-only drags (lines/arrows bind to anchors rather than nesting in frames)
++  const hasNestable = els.some((el) => draggedIds.has(el.id) && el.type !== 'line' && el.type !== 'arrow');
++  if (!hasNestable) return null;
++
++  const byId = new Map(els.map((e) => [e.id, e]));
++  // Prefer topmost visible, unlocked frame containing (wx, wy) that isn't dragged or a descendant of a dragged frame
+   let targetFrame: CanvasElement | null = null;
+   for (let i = els.length - 1; i >= 0; i--) {
+     const el = els[i];
+-    if (el.type !== 'frame' || !el.autoLayout?.enabled || el.hidden || el.locked || draggedIds.has(el.id)) continue;
++    if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId) || draggedIds.has(el.id)) continue;
++    let isInsideDragged = false;
++    for (const did of draggedIds) {
++      if (isDescendantOf(els, el.id, did)) { isInsideDragged = true; break; }
++    }
++    if (isInsideDragged) continue;
+     const fb = getBounds(el);
+     if (wx >= fb.x && wx <= fb.x + fb.w && wy >= fb.y && wy <= fb.y + fb.h) {
+       targetFrame = el;
+@@ -339,8 +528,20 @@ export function computeDropTarget(
+   }
+   if (!targetFrame) return null;
+ 
+-  const cfg = targetFrame.autoLayout!;
+   const fb = getBounds(targetFrame);
++  const frameRadius = targetFrame.radius !== undefined ? targetFrame.radius : 12;
++
++  if (!targetFrame.autoLayout?.enabled) {
++    return {
++      kind: 'freeform',
++      frameId: targetFrame.id,
++      frameBounds: fb,
++      frameRadius,
++      insertIndex: -1,
++    };
++  }
++
++  const cfg = targetFrame.autoLayout;
+   const pad = Math.max(0, cfg.padding ?? 16);
+   const siblings = els.filter(
+     (el) => el.parentFrameId === targetFrame!.id && !draggedIds.has(el.id) && !el.hidden && el.layoutPosition !== 'absolute'
+@@ -359,7 +560,10 @@ export function computeDropTarget(
+       barX = sb.x + sb.w + Math.min(8, cfg.gap / 2);
+     }
+     return {
++      kind: 'auto-layout',
+       frameId: targetFrame.id,
++      frameBounds: fb,
++      frameRadius,
+       insertIndex,
+       indicator: { x1: barX, y1: fb.y + pad, x2: barX, y2: fb.y + fb.h - pad },
+     };
+@@ -378,7 +582,10 @@ export function computeDropTarget(
+     barY = sb.y + sb.h + Math.min(8, cfg.gap / 2);
+   }
+   return {
++    kind: 'auto-layout',
+     frameId: targetFrame.id,
++    frameBounds: fb,
++    frameRadius,
+     insertIndex,
+     indicator: { x1: fb.x + pad, y1: barY, x2: fb.x + fb.w - pad, y2: barY },
+   };
+diff --git a/src/utils/boardElements.ts b/src/utils/boardElements.ts
+index 94d1a7e..1b86169 100644
+--- a/src/utils/boardElements.ts
++++ b/src/utils/boardElements.ts
+@@ -1,6 +1,6 @@
+ import { makeEl } from '../data/templates';
+ import type { CanvasElement } from '../types/canvas';
+-import { applyAutoLayout, getDescendantIds } from './autoLayout';
++import { applyAutoLayout, enforceFrameZOrder, getDescendantIds } from './autoLayout';
+ import { syncBoundConnectors } from './geometry';
+ 
+ export function cloneElement(element: CanvasElement): CanvasElement {
+@@ -29,7 +29,18 @@ export function detachFromFrame(el: CanvasElement) {
+ }
+ 
+ export function deleteElements(elements: CanvasElement[], ids: Set<string>): CanvasElement[] {
+-  const removed = new Set(elements.filter((el) => ids.has(el.id) && !el.locked).map((el) => el.id));
++  const removed = new Set<string>();
++  const byId = new Map(elements.map((el) => [el.id, el]));
++  for (const el of elements) {
++    if (!ids.has(el.id) || el.locked) continue;
++    removed.add(el.id);
++    if (el.type === 'frame') {
++      for (const descId of getDescendantIds(elements, el.id)) {
++        const desc = byId.get(descId);
++        if (desc && !desc.locked) removed.add(descId);
++      }
++    }
++  }
+   if (removed.size === 0) return elements;
+   const remaining = cloneLayoutDraft(elements.filter((el) => !removed.has(el.id)));
+   for (const el of remaining) {
+@@ -73,8 +84,14 @@ export function duplicateElements(elements: CanvasElement[], offset = 24, allEle
+     }
+     if (copy.parentFrameId) {
+       const parentId = idMap.get(copy.parentFrameId);
+-      if (parentId) copy.parentFrameId = parentId;
+-      else detachFromFrame(copy);
++      if (parentId) {
++        copy.parentFrameId = parentId;
++      } else if (allElements && allElements.some((el) => el.id === copy.parentFrameId && el.type === 'frame')) {
++        // Keep the duplicate inside its parent Frame instead of ejecting it onto the canvas
++        copy.parentFrameId = copy.parentFrameId;
++      } else {
++        detachFromFrame(copy);
++      }
+     }
+     for (const key of ['startBind', 'endBind'] as const) {
+       const binding = copy[key];
+@@ -109,9 +126,24 @@ export function stepElementOrder(
+       }
+     }
+   }
++  if (changed) enforceFrameZOrder(next);
+   return changed ? next : elements;
+ }
+ 
++export function duplicateIntoBoard(
++  allElements: CanvasElement[],
++  selectedElements: CanvasElement[],
++  offset = 24
++): { elements: CanvasElement[]; copies: CanvasElement[]; topIds: string[] } {
++  const copies = duplicateElements(selectedElements, offset, allElements);
++  const next = cloneLayoutDraft([...allElements, ...copies]);
++  enforceFrameZOrder(next);
++  applyAutoLayout(next);
++  const copyIds = new Set(copies.map((c) => c.id));
++  const topIds = copies.filter((c) => !c.parentFrameId || !copyIds.has(c.parentFrameId)).map((c) => c.id);
++  return { elements: next, copies, topIds: topIds.length > 0 ? topIds : copies.map((c) => c.id) };
++}
++
+ export function nudgeElements(elements: CanvasElement[], ids: string[], dx: number, dy: number): CanvasElement[] {
+   const byId = new Map(elements.map((el) => [el.id, el]));
+   const movable = new Set<string>();
+diff --git a/src/utils/exportPdf.ts b/src/utils/exportPdf.ts
+index 2001a4f..066d7e4 100644
+--- a/src/utils/exportPdf.ts
++++ b/src/utils/exportPdf.ts
+@@ -1,7 +1,8 @@
+ import type { BoardPage, CanvasElement, ThemeMode } from '../types/canvas';
+ import { isEmbeddedImage } from '../store/boardStorage';
+ import { measureExportScene } from './exportSvg';
+-import { drawElement } from './renderer';
++import { drawElement, roundRectPath } from './renderer';
++import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
+ import { drawMidFiWireframe } from './renderMidFiWireframe';
+ 
+ interface PdfPageRender {
+@@ -25,7 +26,8 @@ async function renderPageToJpeg(
+   page: BoardPage,
+   options: { theme?: ThemeMode; font?: string; sketchMode?: boolean },
+ ): Promise<PdfPageRender> {
+-  const visible = page.elements.filter((el) => !el.hidden && !el.containerOnly);
++  const byId = new Map(page.elements.map((el) => [el.id, el]));
++  const visible = page.elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
+   const fallbackBg = page.background ?? (options.theme === 'dark' ? '#121216' : '#ffffff');
+   const scene = visible.length > 0
+     ? measureExportScene(visible, { background: fallbackBg, theme: options.theme, font: options.font, sketchMode: options.sketchMode })
+@@ -63,7 +65,16 @@ async function renderPageToJpeg(
+   drawing.setTransform(scale, 0, 0, scale, -scene.x * scale, -scene.y * scale);
+   const assets = { get: (_element: CanvasElement, source: string) => images.get(source) };
+   for (const el of visible) {
++    const clips = getAncestorClipChain(el, byId);
++    if (clips.length) {
++      drawing.save();
++      for (const cf of clips) {
++        roundRectPath(drawing, cf.bounds.x, cf.bounds.y, cf.bounds.w, cf.bounds.h, cf.radius);
++        drawing.clip();
++      }
++    }
+     drawElement(drawing, el, null, options.theme, options.font, undefined, { images: assets });
++    if (clips.length) drawing.restore();
+   }
+ 
+   const dataUrl = canvas.toDataURL('image/jpeg', 0.92);
+diff --git a/src/utils/exportPng.ts b/src/utils/exportPng.ts
+index 790e1b2..799e4f5 100644
+--- a/src/utils/exportPng.ts
++++ b/src/utils/exportPng.ts
+@@ -1,7 +1,8 @@
+ import type { CanvasElement } from '../types/canvas';
+ import { isEmbeddedImage } from '../store/boardStorage';
+ import { measureExportScene, type PageExportOptions } from './exportSvg';
+-import { drawElement } from './renderer';
++import { drawElement, roundRectPath } from './renderer';
++import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
+ import { drawMidFiWireframe } from './renderMidFiWireframe';
+ 
+ const SCALE = 2;
+@@ -9,7 +10,8 @@ const MAX_EDGE = 8192;
+ const MAX_PIXELS = 16 * 1024 * 1024;
+ 
+ export async function exportElementsToPng(elements: CanvasElement[], options: PageExportOptions = {}): Promise<Blob> {
+-  const visible = elements.filter((element) => !element.hidden && !element.containerOnly);
++  const byId = new Map(elements.map((el) => [el.id, el]));
++  const visible = elements.filter((element) => !element.containerOnly && !isEffectivelyHidden(element, byId));
+   const { x, y, width, height } = measureExportScene(visible, options);
+   const pixelWidth = width * SCALE;
+   const pixelHeight = height * SCALE;
+@@ -48,7 +50,16 @@ export async function exportElementsToPng(elements: CanvasElement[], options: Pa
+   drawing.setTransform(SCALE, 0, 0, SCALE, -x * SCALE, -y * SCALE);
+   const assets = { get: (_element: CanvasElement, source: string) => images.get(source) };
+   for (const element of visible) {
++    const clips = getAncestorClipChain(element, byId);
++    if (clips.length) {
++      drawing.save();
++      for (const cf of clips) {
++        roundRectPath(drawing, cf.bounds.x, cf.bounds.y, cf.bounds.w, cf.bounds.h, cf.radius);
++        drawing.clip();
++      }
++    }
+     drawElement(drawing, element, null, options.theme, options.font, undefined, { images: assets });
++    if (clips.length) drawing.restore();
+   }
+   return new Promise((resolve, reject) => canvas.toBlob((blob) => {
+     if (blob) resolve(blob);
+diff --git a/src/utils/exportSvg.ts b/src/utils/exportSvg.ts
+index 0550c9a..64d3d51 100644
+--- a/src/utils/exportSvg.ts
++++ b/src/utils/exportSvg.ts
+@@ -1,7 +1,8 @@
+ import type { CanvasElement, ThemeMode } from '../types/canvas';
+ import { isEmbeddedImage } from '../store/boardStorage';
+ import { getBounds } from './geometry';
+-import { drawElement } from './renderer';
++import { drawElement, roundRectPath } from './renderer';
++import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
+ import { drawMidFiWireframe } from './renderMidFiWireframe';
+ import { SvgDrawingContext, svgPaint, svgTag } from './svgDrawingContext';
+ 
+@@ -19,19 +20,35 @@ export function measureExportScene(
+   const metrics = document.createElement('canvas').getContext('2d');
+   if (!metrics) throw new Error('Canvas is unavailable.');
+   const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
+-  const visible = elements.filter((el) => !el.hidden && !el.containerOnly);
++  const byId = new Map(elements.map((el) => [el.id, el]));
++  const visible = elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
+   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+   let pad = 40;
+   for (const element of visible) {
+     const { x, y, w, h } = getBounds(element);
+-    minX = Math.min(minX, x);
+-    minY = Math.min(minY, y);
+-    maxX = Math.max(maxX, x + w);
+-    maxY = Math.max(maxY, y + h);
++    const clips = getAncestorClipChain(element, byId);
++    const bx = clips.length ? Math.max(x, ...clips.map((c) => c.bounds.x)) : x;
++    const by = clips.length ? Math.max(y, ...clips.map((c) => c.bounds.y)) : y;
++    const br = clips.length ? Math.min(x + w, ...clips.map((c) => c.bounds.x + c.bounds.w)) : x + w;
++    const bb = clips.length ? Math.min(y + h, ...clips.map((c) => c.bounds.y + c.bounds.h)) : y + h;
++    if (br > bx && bb > by) {
++      minX = Math.min(minX, bx);
++      minY = Math.min(minY, by);
++      maxX = Math.max(maxX, br);
++      maxY = Math.max(maxY, bb);
++    }
+     pad = Math.max(pad, (element.strokeWidth || 0) * 2.5);
++    if (clips.length) {
++      context.save();
++      for (const cf of clips) {
++        roundRectPath(context, cf.bounds.x, cf.bounds.y, cf.bounds.w, cf.bounds.h, cf.radius);
++        context.clip();
++      }
++    }
+     drawElement(context, element, null, theme, font, (source, bounds) => {
+       if (isEmbeddedImage(source)) context.image(source, bounds);
+     });
++    if (clips.length) context.restore();
+   }
+   const { definitions, body } = context.finish();
+   const namespace = 'http://www.w3.org/2000/svg';
+diff --git a/src/utils/geometry.ts b/src/utils/geometry.ts
+index 3b14334..1c39177 100644
+--- a/src/utils/geometry.ts
++++ b/src/utils/geometry.ts
+@@ -254,15 +254,32 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom:
+ }
+ 
+ export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: number, skipLocked = false) {
++  const byId = new Map<string, CanvasElement>();
++  for (let i = 0; i < elements.length; i++) byId.set(elements[i].id, elements[i]);
++  const ancestorBlocked = (el: CanvasElement, field: 'hidden' | 'locked'): boolean => {
++    if (el[field]) return true;
++    const seen = new Set<string>([el.id]);
++    let pid = el.parentFrameId;
++    while (pid && !seen.has(pid)) {
++      seen.add(pid);
++      const p = byId.get(pid);
++      if (!p) break;
++      if (p[field]) return true;
++      pid = p.parentFrameId;
++    }
++    return false;
++  };
+   for (let i = elements.length - 1; i >= 0; i--) {
+     const element = elements[i];
+-    if ((!skipLocked || !element.locked) && hitTestElement(element, point.x, point.y, zoom)) return element;
++    if (ancestorBlocked(element, 'hidden')) continue;
++    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
++    if (hitTestElement(element, point.x, point.y, zoom)) return element;
+   }
+   // Fallback: allow selecting transparent frames by clicking inside their empty interior
+   for (let i = elements.length - 1; i >= 0; i--) {
+     const element = elements[i];
+-    if (element.type !== 'frame' || element.hidden || element.containerOnly) continue;
+-    if (skipLocked && element.locked) continue;
++    if (element.type !== 'frame' || element.containerOnly || ancestorBlocked(element, 'hidden')) continue;
++    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
+     const b = getBounds(element);
+     if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
+   }
+-- 
+2.39.5
+

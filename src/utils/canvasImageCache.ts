@@ -10,6 +10,7 @@ interface CachedImage {
 // finish loading and be drawn when an image-heavy view exceeds the working set.
 export class CanvasImageCache {
   private readonly images = new Map<string, CachedImage>();
+  private readonly failed = new Set<string>();
   private visible = new WeakMap<object, { source: string; image: WeakRef<HTMLImageElement> }>();
   private sources = new Set<string>();
   private bytes = 0;
@@ -24,15 +25,26 @@ export class CanvasImageCache {
   get retainedCount() { return this.images.size; }
   get retainedBytes() { return this.bytes; }
 
+  getStatus(source: string): 'loaded' | 'loading' | 'error' {
+    if (this.failed.has(source)) return 'error';
+    const hit = this.images.get(source);
+    if (hit && hit.image.complete && hit.image.naturalWidth > 0) return 'loaded';
+    return 'loading';
+  }
+
   retainSources(sources: Set<string>) {
     this.sources = sources;
     for (const source of this.images.keys()) {
       if (!sources.has(source)) this.evict(source);
     }
+    for (const source of this.failed) {
+      if (!sources.has(source)) this.failed.delete(source);
+    }
   }
 
   clear() {
     this.images.clear();
+    this.failed.clear();
     this.visible = new WeakMap();
     this.sources.clear();
     this.bytes = 0;
@@ -52,7 +64,9 @@ export class CanvasImageCache {
     if (!image) {
       const created = this.makeImage();
       image = created;
+      if (/^https?:\/\//i.test(source)) created.crossOrigin = 'anonymous';
       created.onload = () => {
+        this.failed.delete(source);
         const current = this.images.get(source);
         if (current?.image === created) {
           this.bytes -= current.bytes;
@@ -62,6 +76,19 @@ export class CanvasImageCache {
           this.trim();
         }
         created.onload = null;
+        created.onerror = null;
+        if (this.sources.has(source)) this.invalidate();
+      };
+      created.onerror = () => {
+        // Retry once without crossOrigin if an external image rejected CORS
+        if (created.crossOrigin) {
+          created.crossOrigin = null;
+          created.src = source;
+          return;
+        }
+        this.failed.add(source);
+        created.onload = null;
+        created.onerror = null;
         if (this.sources.has(source)) this.invalidate();
       };
       created.src = source;
