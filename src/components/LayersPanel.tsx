@@ -13,7 +13,7 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasElement } from '../types/canvas';
 import { useBoardStore } from '../store/useBoardStore';
-import { applyAutoLayout, getDescendantIds } from '../utils/autoLayout';
+import { applyAutoLayout, enforceFrameZOrder, getDescendantIds } from '../utils/autoLayout';
 import { cloneLayoutDraft, detachFromFrame } from '../utils/boardElements';
 import { isEditableText, syncBoundConnectors } from '../utils/geometry';
 import type { CanvasStageHandle } from './CanvasStage';
@@ -110,7 +110,11 @@ const LayerRow = memo(function LayerRow({
   const state = [hidden && 'hidden', locked && 'locked', autoLayout?.enabled && 'Auto Layout', parentFrameId && 'in frame'].filter(Boolean).join(', ');
   const update = (patch: Pick<CanvasElement, 'hidden' | 'locked'>) => {
     const { elements, setElements } = useBoardStore.getState();
-    setElements(elements.map((item) => item.id === id ? { ...item, ...patch } : item), true);
+    const targetIds = new Set<string>([id]);
+    if (element.type === 'frame' && ('hidden' in patch || 'locked' in patch)) {
+      for (const d of getDescendantIds(elements, id)) targetIds.add(d);
+    }
+    setElements(elements.map((item) => (targetIds.has(item.id) ? { ...item, ...patch } : item)), true);
   };
   const rowRef = useCallback((button: HTMLButtonElement | null) => register(id, button), [id, register]);
   const indentPx = Math.min(depth, 4) * 14;
@@ -382,6 +386,7 @@ export const LayersPanel = memo(function LayersPanel({
     const destIdx = withoutMoved.findIndex((el) => el.id === targetId);
     const insertAt = destIdx === -1 ? withoutMoved.length : destIdx + 1;
     withoutMoved.splice(insertAt, 0, moved);
+    enforceFrameZOrder(withoutMoved);
     applyAutoLayout(withoutMoved);
     syncBoundConnectors(withoutMoved);
     setElements(withoutMoved, true);

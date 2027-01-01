@@ -254,15 +254,32 @@ export function hitTestElement(el: CanvasElement, wx: number, wy: number, zoom: 
 }
 
 export function topmostElementAt(elements: CanvasElement[], point: Point, zoom: number, skipLocked = false) {
+  const byId = new Map<string, CanvasElement>();
+  for (let i = 0; i < elements.length; i++) byId.set(elements[i].id, elements[i]);
+  const ancestorBlocked = (el: CanvasElement, field: 'hidden' | 'locked'): boolean => {
+    if (el[field]) return true;
+    const seen = new Set<string>([el.id]);
+    let pid = el.parentFrameId;
+    while (pid && !seen.has(pid)) {
+      seen.add(pid);
+      const p = byId.get(pid);
+      if (!p) break;
+      if (p[field]) return true;
+      pid = p.parentFrameId;
+    }
+    return false;
+  };
   for (let i = elements.length - 1; i >= 0; i--) {
     const element = elements[i];
-    if ((!skipLocked || !element.locked) && hitTestElement(element, point.x, point.y, zoom)) return element;
+    if (ancestorBlocked(element, 'hidden')) continue;
+    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
+    if (hitTestElement(element, point.x, point.y, zoom)) return element;
   }
   // Fallback: allow selecting transparent frames by clicking inside their empty interior
   for (let i = elements.length - 1; i >= 0; i--) {
     const element = elements[i];
-    if (element.type !== 'frame' || element.hidden || element.containerOnly) continue;
-    if (skipLocked && element.locked) continue;
+    if (element.type !== 'frame' || element.containerOnly || ancestorBlocked(element, 'hidden')) continue;
+    if (skipLocked && ancestorBlocked(element, 'locked')) continue;
     const b = getBounds(element);
     if (point.x >= b.x && point.x <= b.x + b.w && point.y >= b.y && point.y <= b.y + b.h) return element;
   }

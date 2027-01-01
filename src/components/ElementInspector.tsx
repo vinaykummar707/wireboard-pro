@@ -86,8 +86,8 @@ import { useBoardStore } from '../store/useBoardStore';
 import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
 import { makeEl } from '../data/templates';
 import { getBounds, isEditableText, LABELED_SHAPE_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
-import { cloneElements, detachFromFrame, duplicateElements, stepElementOrder } from '../utils/boardElements';
-import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, reorderChildInFrame } from '../utils/autoLayout';
+import { cloneElements, cloneLayoutDraft, detachFromFrame, duplicateIntoBoard, stepElementOrder } from '../utils/boardElements';
+import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, enforceFrameZOrder, fitFrameToChildren, getDescendantIds, reorderChildInFrame, unwrapFrame } from '../utils/autoLayout';
 import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
 import {
   HAND_FONTS,
@@ -1428,6 +1428,38 @@ export const ElementInspector = memo(function ElementInspector({
                     <span className="font-mono text-[10px] opacity-60">{preset.sub}</span>
                   </AriaButton>
                 ))}
+                {selectedEl?.type === 'frame' && (
+                  <div className="mt-1 flex items-center gap-1 border-t border-current/10 pt-2">
+                    <AriaButton
+                      onPress={() => {
+                        const cur = useBoardStore.getState();
+                        const draft = cloneLayoutDraft(cur.elements, new Set([selectedEl.id]));
+                        if (fitFrameToChildren(draft, selectedEl.id)) {
+                          store.setElements(draft, true);
+                        }
+                        close();
+                      }}
+                      title="Resize frame tightly around its contents"
+                      className={`h-8 flex-1 rounded-lg px-2 text-[11px] font-semibold ${hoverItem}`}
+                    >
+                      Fit to Content
+                    </AriaButton>
+                    <AriaButton
+                      onPress={() => {
+                        const res = unwrapFrame(useBoardStore.getState().elements, selectedEl.id);
+                        if (res) {
+                          store.setElements(res.elements, true);
+                          store.setSelectedIds(res.childIds);
+                        }
+                        close();
+                      }}
+                      title="Remove frame shell and keep children on canvas"
+                      className={`h-8 rounded-lg px-2 text-[11px] font-semibold text-rose-500 ${hoverItem}`}
+                    >
+                      Unwrap
+                    </AriaButton>
+                  </div>
+                )}
               </div>
             );
           }}
@@ -2008,7 +2040,16 @@ export const ElementInspector = memo(function ElementInspector({
               <>
                 <AriaToggle
                   isSelected={allLocked}
-                  onChange={() => store.setElements(useBoardStore.getState().elements.map((e) => (selSet.has(e.id) ? { ...e, locked: !allLocked } : e)), true)}
+                  onChange={() => {
+                    const all = useBoardStore.getState().elements;
+                    const cascade = new Set<string>(selSet);
+                    for (const el of selList) {
+                      if (el.type === 'frame') {
+                        for (const d of getDescendantIds(all, el.id)) cascade.add(d);
+                      }
+                    }
+                    store.setElements(all.map((e) => (cascade.has(e.id) ? { ...e, locked: !allLocked } : e)), true);
+                  }}
                   title={allLocked ? 'Unlock' : 'Lock'}
                   aria-label={allLocked ? 'Unlock selected' : 'Lock selected'}
                   className={`h-10 w-10 shrink-0 rounded-xl ${allLocked ? activePill : hoverItem}`}
@@ -2018,11 +2059,11 @@ export const ElementInspector = memo(function ElementInspector({
                 <AriaButton
                   onPress={() => {
                     const all = useBoardStore.getState().elements;
-                    const copies = duplicateElements(selList, 24, all);
-                    store.setElements([...all, ...copies], true);
-                    store.setSelectedIds(copies.map((c) => c.id));
+                    const res = duplicateIntoBoard(all, selList, 24);
+                    store.setElements(res.elements, true);
+                    store.setSelectedIds(res.topIds);
                   }}
-                  title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate'}
+                  title={selectedIds.length > 1 ? `Duplicate (${selectedIds.length})` : 'Duplicate (Ctrl+D)'}
                   aria-label={selectedIds.length > 1 ? `Duplicate ${selectedIds.length} selected elements` : 'Duplicate element'}
                   className={iconBtn}
                 >
@@ -2051,7 +2092,11 @@ export const ElementInspector = memo(function ElementInspector({
                   <IconChevronDown size={20} stroke={2} />
                 </AriaButton>
                 <AriaButton
-                  onPress={() => store.setElements([...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList], true)}
+                  onPress={() => {
+                    const next = [...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id)), ...selList];
+                    enforceFrameZOrder(next);
+                    store.setElements(next, true);
+                  }}
                   title="Bring to front"
                   aria-label="Bring to front"
                   className={iconBtn}
@@ -2059,7 +2104,11 @@ export const ElementInspector = memo(function ElementInspector({
                   <IconArrowUp size={20} stroke={2} />
                 </AriaButton>
                 <AriaButton
-                  onPress={() => store.setElements([...selList, ...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id))], true)}
+                  onPress={() => {
+                    const next = [...selList, ...useBoardStore.getState().elements.filter((e) => !selSet.has(e.id))];
+                    enforceFrameZOrder(next);
+                    store.setElements(next, true);
+                  }}
                   title="Send to back"
                   aria-label="Send to back"
                   className={iconBtn}

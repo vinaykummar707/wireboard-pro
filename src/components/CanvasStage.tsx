@@ -7,8 +7,8 @@ import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
-import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, nudgeElements, stepElementOrder } from '../utils/boardElements';
-import { applyAutoLayout, computeDropTarget, getDescendantIds, placeElementsInFrameSlot, type DropTargetInfo } from '../utils/autoLayout';
+import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
+import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
 import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point } from '../types/canvas';
 import { getContrastTextColor } from '../theme/tokens';
 
@@ -600,19 +600,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
       }
 
-      // Index frames that clip overflowing children
-      const clippingFrames = new Map<string, { bounds: Bounds; radius: number }>();
-      for (let i = 0; i < els.length; i++) {
-        const el = els[i];
-        if (el.type === 'frame' && !el.hidden && (el.clipContent ?? Boolean(el.autoLayout?.enabled))) {
-          clippingFrames.set(el.id, { bounds: getBounds(el), radius: el.radius !== undefined ? el.radius : 12 });
-        }
-      }
+      const renderById = new Map<string, CanvasElement>();
+      for (let i = 0; i < els.length; i++) renderById.set(els[i].id, els[i]);
 
-      // Draw only elements inside the visible viewport (viewport culling)
+      // Draw only elements inside the visible viewport (viewport culling) with multi-level Frame clipping
       for (let i = 0; i < els.length; i++) {
         const el = els[i];
-        if (el.hidden || el.containerOnly || erased?.has(el.id)) continue;
+        if (el.containerOnly || erased?.has(el.id) || isEffectivelyHidden(el, renderById)) continue;
         const useCache = cacheMode === 'committed' || (cacheMode === 'move' && !interaction.move.mutable.has(el.id)) ||
           (cacheMode === 'shape' && el.id !== interaction.id);
         let b = useCache ? boundsCache.get(el) : undefined;
@@ -622,14 +616,16 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         }
         if (b.x + b.w < viewMinX || b.x > viewMaxX || b.y + b.h < viewMinY || b.y > viewMaxY) continue;
         if (el.type.startsWith('wf-mf-')) loadMidFi();
-        const clipFrame = el.parentFrameId ? clippingFrames.get(el.parentFrameId) : undefined;
-        if (clipFrame) {
+        const clipChain = el.parentFrameId ? getAncestorClipChain(el, renderById) : [];
+        if (clipChain.length > 0) {
           ctx.save();
-          roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
-          ctx.clip();
+          for (const clipFrame of clipChain) {
+            roundRectPath(ctx, clipFrame.bounds.x, clipFrame.bounds.y, clipFrame.bounds.w, clipFrame.bounds.h, clipFrame.radius);
+            ctx.clip();
+          }
         }
         drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
-        if (clipFrame) ctx.restore();
+        if (clipChain.length > 0) ctx.restore();
       }
       ctx.restore();
 
@@ -786,21 +782,38 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           ctx.fill();
           ctx.stroke();
           ctx.setLineDash([]);
-          // Insertion bar
-          const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
-          const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
-          ctx.strokeStyle = '#6965db';
-          ctx.lineWidth = 3;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p2.x, p2.y);
-          ctx.stroke();
-          ctx.fillStyle = '#6965db';
-          ctx.beginPath();
-          ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
-          ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
-          ctx.fill();
+          if (dt.indicator) {
+            // Auto Layout insertion bar
+            const p1 = worldToScreen(dt.indicator.x1, dt.indicator.y1, cam);
+            const p2 = worldToScreen(dt.indicator.x2, dt.indicator.y2, cam);
+            ctx.strokeStyle = '#6965db';
+            ctx.lineWidth = 3;
+            ctx.lineCap = 'round';
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+            ctx.fillStyle = '#6965db';
+            ctx.beginPath();
+            ctx.arc(p1.x, p1.y, 4, 0, Math.PI * 2);
+            ctx.arc(p2.x, p2.y, 4, 0, Math.PI * 2);
+            ctx.fill();
+          } else {
+            // Freeform Frame drop badge
+            const badgeText = 'Drop inside frame';
+            ctx.font = '600 11px Inter, system-ui, sans-serif';
+            const bw = ctx.measureText(badgeText).width + 16;
+            const bx = (ftl.x + fbr.x) / 2 - bw / 2;
+            const by = ftl.y + 8;
+            ctx.fillStyle = '#6965db';
+            ctx.beginPath();
+            ctx.roundRect(bx, by, bw, 20, 6);
+            ctx.fill();
+            ctx.fillStyle = '#ffffff';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(badgeText, bx + bw / 2, by + 10.5);
+          }
           ctx.restore();
         }
       }
@@ -936,7 +949,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     }
     const updated = { ...session.element, text: editText, h: nextH };
     if (session.isNew) {
-      current.setElements([...current.elements, updated], true);
+      const byId = new Map(current.elements.map((e) => [e.id, e]));
+      const ub = getBounds(updated);
+      const ucx = ub.x + ub.w / 2;
+      const ucy = ub.y + ub.h / 2;
+      const targetFrame = [...current.elements].reverse().find((el) => {
+        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+        const fb = getBounds(el);
+        return ucx >= fb.x && ucx <= fb.x + fb.w && ucy >= fb.y && ucy <= fb.y + fb.h;
+      });
+      if (targetFrame) updated.parentFrameId = targetFrame.id;
+      const next = cloneLayoutDraft([...current.elements, updated]);
+      enforceFrameZOrder(next);
+      if (targetFrame) applyAutoLayout(next);
+      current.setElements(next, true);
       current.setSelectedIds([updated.id]);
       current.setTool('select');
     } else {
@@ -1458,7 +1484,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     cancelGesture(false);
     if (!base || base.pageId !== current.activePageId || base.elements !== current.elements) return;
     if (ink) {
-      current.setElements([...current.elements, ink], true);
+      const byId = new Map(current.elements.map((e) => [e.id, e]));
+      const ib = getBounds(ink);
+      const icx = ib.x + ib.w / 2;
+      const icy = ib.y + ib.h / 2;
+      const targetFrame = [...current.elements].reverse().find((el) => {
+        if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+        const fb = getBounds(el);
+        return icx >= fb.x && icx <= fb.x + fb.w && icy >= fb.y && icy <= fb.y + fb.h;
+      });
+      if (targetFrame) ink.parentFrameId = targetFrame.id;
+      const next = [...current.elements, ink];
+      enforceFrameZOrder(next);
+      current.setElements(next, true);
+      current.setSelectedIds([ink.id]);
       elsRef.current = useBoardStore.getState().elements;
       return;
     }
@@ -1478,6 +1517,29 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         } else {
           normalizeBox(element);
           if (element.w <= 0 || element.h <= 0) return;
+          committed = cloneLayoutDraft(committed, new Set([element.id]));
+          const drawnEl = committed.find((e) => e.id === element.id) ?? element;
+          if (drawnEl.type === 'frame') {
+            // Adopt loose elements enclosed by the newly drawn Frame and keep them in front of it
+            adoptFrameChildren(committed, drawnEl.id);
+            enforceFrameZOrder(committed);
+          } else {
+            const byId = new Map(committed.map((e) => [e.id, e]));
+            const eb = getBounds(drawnEl);
+            const ecx = eb.x + eb.w / 2;
+            const ecy = eb.y + eb.h / 2;
+            const targetFrame = [...committed].reverse().find((el) => {
+              if (el.id === drawnEl.id || el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId)) return false;
+              const fb = getBounds(el);
+              return ecx >= fb.x && ecx <= fb.x + fb.w && ecy >= fb.y && ecy <= fb.y + fb.h;
+            });
+            if (targetFrame) {
+              drawnEl.parentFrameId = targetFrame.id;
+              if (targetFrame.autoLayout?.enabled) drawnEl.layoutPosition = 'flow';
+              enforceFrameZOrder(committed);
+              applyAutoLayout(committed);
+            }
+          }
         }
       }
       if (it?.type === 'move') {
@@ -1488,30 +1550,52 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         });
         if (activeDrop && topMovedIds.length > 0) {
           const moved = new Set(topMovedIds);
-          committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
+          if (activeDrop.kind === 'auto-layout') {
+            committed = placeElementsInFrameSlot(cloneLayoutDraft(committed, moved), moved, activeDrop.frameId, activeDrop.insertIndex);
+          } else {
+            // Drop into a regular freeform Frame: parent elements and keep them above the Frame in z-order
+            committed = cloneLayoutDraft(committed, moved);
+            for (const el of committed) {
+              if (!moved.has(el.id) || el.locked || el.id === activeDrop.frameId) continue;
+              if (el.type === 'line' || el.type === 'arrow') continue;
+              el.parentFrameId = activeDrop.frameId;
+              delete el.layoutPosition;
+            }
+            enforceFrameZOrder(committed);
+            applyAutoLayout(committed);
+          }
         } else {
-          // Detach children dragged outside their Auto Layout parent frame
+          // Detach children dragged outside ANY parent frame (regular or Auto Layout)
           let needsReflow = false;
+          let zOrderChanged = false;
           for (const id of topMovedIds) {
             const el = byId.get(id);
-            if (!el || !el.parentFrameId || el.layoutPosition === 'absolute') continue;
+            if (!el || !el.parentFrameId) continue;
             const parent = byId.get(el.parentFrameId);
-            if (!parent || !parent.autoLayout?.enabled) continue;
+            if (!parent) {
+              detachFromFrame(el);
+              zOrderChanged = true;
+              continue;
+            }
             const pb = getBounds(parent);
             const eb = getBounds(el);
             const cx = eb.x + eb.w / 2;
             const cy = eb.y + eb.h / 2;
             const pad = 16;
-            if (cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad) {
+            const outside = cx < pb.x - pad || cx > pb.x + pb.w + pad || cy < pb.y - pad || cy > pb.y + pb.h + pad;
+            if (outside) {
               detachFromFrame(el);
-              needsReflow = true;
-            } else {
+              zOrderChanged = true;
+              if (parent.autoLayout?.enabled) needsReflow = true;
+            } else if (parent.autoLayout?.enabled && el.layoutPosition !== 'absolute') {
               needsReflow = true;
             }
           }
-          if (needsReflow) {
+          if (needsReflow || zOrderChanged) {
             committed = cloneLayoutDraft(committed);
-            applyAutoLayout(committed);
+            enforceFrameZOrder(committed);
+            if (needsReflow) applyAutoLayout(committed);
+            else syncBoundConnectors(committed);
           } else {
             syncBoundConnectors(connectors, byId);
           }
@@ -1523,8 +1607,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       useBoardStore.getState().setElements(committed, true);
       if (it.type === 'move' && Array.isArray(it.clonedSelectionIds)) {
         useBoardStore.getState().setSelectedIds(it.clonedSelectionIds);
-      } else if (it.type === 'draw' && it.quickConnect) {
-        useBoardStore.getState().setSelectedIds([it.id]);
+      } else if (it.type === 'draw') {
+        useBoardStore.getState().setSelectedIds([it.element.id]);
       }
       elsRef.current = useBoardStore.getState().elements;
       if (it.type === 'draw' && it.connector && anchorIndexRef.current?.elements === base.elements) {
@@ -1684,6 +1768,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             });
             if (targetFrame) element.parentFrameId = targetFrame.id;
             const next = [...current.elements, element];
+            enforceFrameZOrder(next);
             if (targetFrame) applyAutoLayout(next);
             current.setElements(next, true);
             current.setSelectedIds([element.id]);
@@ -1879,13 +1964,81 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                   </button>
                 )}
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
-                  const copies = duplicateElements(selList, 24, st.elements);
-                  st.setElements([...st.elements, ...copies], true);
-                  st.setSelectedIds(copies.map((c) => c.id));
+                  const res = duplicateIntoBoard(st.elements, selList, 24);
+                  st.setElements(res.elements, true);
+                  st.setSelectedIds(res.topIds);
                   setContextMenu(null);
                 }}>
                   <span>Duplicate</span>
+                  <span className="opacity-50">Ctrl+D</span>
                 </button>
+                <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                  const res = wrapSelectionInFrame(st.elements, selSet);
+                  if (res) {
+                    st.setElements(res.elements, true);
+                    st.setSelectedIds([res.frame.id]);
+                  }
+                  setContextMenu(null);
+                }}>
+                  <span>Wrap in Frame</span>
+                </button>
+                {selList.length === 1 && selList[0].type === 'frame' && (
+                  <>
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      const draft = cloneLayoutDraft(st.elements, selSet);
+                      if (fitFrameToChildren(draft, selList[0].id)) {
+                        st.setElements(draft, true);
+                      }
+                      setContextMenu(null);
+                    }}>
+                      <span>Resize Frame to Fit</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      const res = unwrapFrame(st.elements, selList[0].id);
+                      if (res) {
+                        st.setElements(res.elements, true);
+                        st.setSelectedIds(res.childIds);
+                      }
+                      setContextMenu(null);
+                    }}>
+                      <span>Unwrap Frame (Keep Items)</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                      const frame = selList[0];
+                      const desc = getDescendantIds(st.elements, frame.id);
+                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
+                      setContextMenu(null);
+                      const { exportElementsToPng } = await import('../utils/exportPng');
+                      const blob = await exportElementsToPng(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.png`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}>
+                      <span>Export Frame as PNG</span>
+                    </button>
+                    <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                      const frame = selList[0];
+                      const desc = getDescendantIds(st.elements, frame.id);
+                      const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
+                      setContextMenu(null);
+                      const { exportElementsToSvg } = await import('../utils/exportSvg');
+                      const svg = exportElementsToSvg(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
+                      const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
+                      const url = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = url;
+                      a.download = `${(frame.text || 'frame').replace(/[^a-z0-9-_]+/gi, '_')}.svg`;
+                      a.click();
+                      setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    }}>
+                      <span>Export Frame as SVG</span>
+                    </button>
+                  </>
+                )}
                 <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
                   st.setElements(stepElementOrder(st.elements, selSet, 'forward'), true);
@@ -1900,20 +2053,30 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                   <span>Send Backward</span>
                 </button>
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
-                  st.setElements([...st.elements.filter((el) => !selSet.has(el.id)), ...selList], true);
+                  const next = [...st.elements.filter((el) => !selSet.has(el.id)), ...selList];
+                  enforceFrameZOrder(next);
+                  st.setElements(next, true);
                   setContextMenu(null);
                 }}>
                   <span>Bring to Front</span>
                 </button>
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
-                  st.setElements([...selList, ...st.elements.filter((el) => !selSet.has(el.id))], true);
+                  const next = [...selList, ...st.elements.filter((el) => !selSet.has(el.id))];
+                  enforceFrameZOrder(next);
+                  st.setElements(next, true);
                   setContextMenu(null);
                 }}>
                   <span>Send to Back</span>
                 </button>
                 <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
-                  st.setElements(st.elements.map((el) => (selSet.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
+                  const cascade = new Set<string>(selSet);
+                  for (const el of selList) {
+                    if (el.type === 'frame') {
+                      for (const d of getDescendantIds(st.elements, el.id)) cascade.add(d);
+                    }
+                  }
+                  st.setElements(st.elements.map((el) => (cascade.has(el.id) ? { ...el, locked: !allLocked } : el)), true);
                   setContextMenu(null);
                 }}>
                   <span>{allLocked ? 'Unlock' : 'Lock'}</span>

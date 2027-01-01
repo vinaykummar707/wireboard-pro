@@ -16,7 +16,8 @@ import { readPersistedBoard, type PersistedBoard } from './boardStorage';
 import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
 import { createIndexedBoardStorage } from './indexedBoardPersistence';
 import { shareElements } from './shareElements';
-import { deleteElements, duplicateElements } from '../utils/boardElements';
+import { cloneLayoutDraft, deleteElements, duplicateElements } from '../utils/boardElements';
+import { applyAutoLayout, enforceFrameZOrder } from '../utils/autoLayout';
 import { getBounds } from '../utils/geometry';
 
 const storage = createIndexedBoardStorage();
@@ -515,7 +516,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     if (clipboard.length === 0) return 0;
     const samePage = clipboardSourcePageId === activePageId;
     const step = 24 * (samePage ? pasteCount + 1 : pasteCount);
-    let copies = duplicateElements(clipboard, samePage ? step : 0, clipboard);
+    let copies = duplicateElements(clipboard, samePage ? step : 0, samePage ? elements : clipboard);
     if (!samePage && viewportCenter && copies.length > 0) {
       let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
       for (const el of copies) {
@@ -536,7 +537,9 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
         points: el.points?.map((pt) => ({ x: pt.x + dx, y: pt.y + dy })),
       }));
     }
-    const nextElements = [...elements, ...copies];
+    const nextElements = cloneLayoutDraft([...elements, ...copies]);
+    enforceFrameZOrder(nextElements);
+    applyAutoLayout(nextElements);
     get().setElements(nextElements, true);
     const copyIds = new Set(copies.map((el) => el.id));
     const topIds = copies.filter((el) => !el.parentFrameId || !copyIds.has(el.parentFrameId)).map((el) => el.id);

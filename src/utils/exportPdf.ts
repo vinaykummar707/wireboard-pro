@@ -1,7 +1,8 @@
 import type { BoardPage, CanvasElement, ThemeMode } from '../types/canvas';
 import { isEmbeddedImage } from '../store/boardStorage';
 import { measureExportScene } from './exportSvg';
-import { drawElement } from './renderer';
+import { drawElement, roundRectPath } from './renderer';
+import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
 import { drawMidFiWireframe } from './renderMidFiWireframe';
 
 interface PdfPageRender {
@@ -25,7 +26,8 @@ async function renderPageToJpeg(
   page: BoardPage,
   options: { theme?: ThemeMode; font?: string; sketchMode?: boolean },
 ): Promise<PdfPageRender> {
-  const visible = page.elements.filter((el) => !el.hidden && !el.containerOnly);
+  const byId = new Map(page.elements.map((el) => [el.id, el]));
+  const visible = page.elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
   const fallbackBg = page.background ?? (options.theme === 'dark' ? '#121216' : '#ffffff');
   const scene = visible.length > 0
     ? measureExportScene(visible, { background: fallbackBg, theme: options.theme, font: options.font, sketchMode: options.sketchMode })
@@ -63,7 +65,16 @@ async function renderPageToJpeg(
   drawing.setTransform(scale, 0, 0, scale, -scene.x * scale, -scene.y * scale);
   const assets = { get: (_element: CanvasElement, source: string) => images.get(source) };
   for (const el of visible) {
+    const clips = getAncestorClipChain(el, byId);
+    if (clips.length) {
+      drawing.save();
+      for (const cf of clips) {
+        roundRectPath(drawing, cf.bounds.x, cf.bounds.y, cf.bounds.w, cf.bounds.h, cf.radius);
+        drawing.clip();
+      }
+    }
     drawElement(drawing, el, null, options.theme, options.font, undefined, { images: assets });
+    if (clips.length) drawing.restore();
   }
 
   const dataUrl = canvas.toDataURL('image/jpeg', 0.92);

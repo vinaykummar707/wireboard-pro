@@ -46,7 +46,7 @@ import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
 import { getDescendantIds } from './utils/autoLayout';
 import { getBounds, screenToWorld } from './utils/geometry';
-import { deleteElements } from './utils/boardElements';
+import { deleteElements , duplicateIntoBoard } from './utils/boardElements';
 import { AriaButton, AriaModal, AriaPopover, AriaSearch, AriaToggle, AriaToolbar } from './components/EditorUI';
 import {
   HAND_FONTS,
@@ -381,6 +381,18 @@ export default function App() {
         if (count > 0) {
           copiedSinceFocusRef.current = true;
           notify(`Cut ${count} ${count === 1 ? 'element' : 'elements'}`);
+        }
+        return;
+      }
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'd' && st.selectedIds.length > 0) {
+        e.preventDefault();
+        stageRef.current?.cancelPointer();
+        const selSet = new Set(st.selectedIds);
+        const selEls = st.elements.filter((el) => selSet.has(el.id) && !el.locked);
+        if (selEls.length > 0) {
+          const res = duplicateIntoBoard(st.elements, selEls, 24);
+          st.setElements(res.elements, true);
+          st.setSelectedIds(res.topIds);
         }
         return;
       }

@@ -1,7 +1,8 @@
 import type { CanvasElement, ThemeMode } from '../types/canvas';
 import { isEmbeddedImage } from '../store/boardStorage';
 import { getBounds } from './geometry';
-import { drawElement } from './renderer';
+import { drawElement, roundRectPath } from './renderer';
+import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
 import { drawMidFiWireframe } from './renderMidFiWireframe';
 import { SvgDrawingContext, svgPaint, svgTag } from './svgDrawingContext';
 
@@ -19,19 +20,35 @@ export function measureExportScene(
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) throw new Error('Canvas is unavailable.');
   const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
-  const visible = elements.filter((el) => !el.hidden && !el.containerOnly);
+  const byId = new Map(elements.map((el) => [el.id, el]));
+  const visible = elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
   let pad = 40;
   for (const element of visible) {
     const { x, y, w, h } = getBounds(element);
-    minX = Math.min(minX, x);
-    minY = Math.min(minY, y);
-    maxX = Math.max(maxX, x + w);
-    maxY = Math.max(maxY, y + h);
+    const clips = getAncestorClipChain(element, byId);
+    const bx = clips.length ? Math.max(x, ...clips.map((c) => c.bounds.x)) : x;
+    const by = clips.length ? Math.max(y, ...clips.map((c) => c.bounds.y)) : y;
+    const br = clips.length ? Math.min(x + w, ...clips.map((c) => c.bounds.x + c.bounds.w)) : x + w;
+    const bb = clips.length ? Math.min(y + h, ...clips.map((c) => c.bounds.y + c.bounds.h)) : y + h;
+    if (br > bx && bb > by) {
+      minX = Math.min(minX, bx);
+      minY = Math.min(minY, by);
+      maxX = Math.max(maxX, br);
+      maxY = Math.max(maxY, bb);
+    }
     pad = Math.max(pad, (element.strokeWidth || 0) * 2.5);
+    if (clips.length) {
+      context.save();
+      for (const cf of clips) {
+        roundRectPath(context, cf.bounds.x, cf.bounds.y, cf.bounds.w, cf.bounds.h, cf.radius);
+        context.clip();
+      }
+    }
     drawElement(context, element, null, theme, font, (source, bounds) => {
       if (isEmbeddedImage(source)) context.image(source, bounds);
     });
+    if (clips.length) context.restore();
   }
   const { definitions, body } = context.finish();
   const namespace = 'http://www.w3.org/2000/svg';

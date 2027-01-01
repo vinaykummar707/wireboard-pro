@@ -1,4 +1,5 @@
-import type { CanvasElement, FrameAutoLayout } from '../types/canvas';
+import type { Bounds, CanvasElement, FrameAutoLayout } from '../types/canvas';
+import { makeEl } from '../data/templates';
 import { getBounds, syncBoundConnectors } from './geometry';
 
 export const DEFAULT_AUTO_LAYOUT: FrameAutoLayout = {
@@ -67,6 +68,179 @@ export function getDescendantIds(els: CanvasElement[], frameId: string): Set<str
   return ids;
 }
 
+/**
+ * Guarantees every Frame appears before (behind) all of its descendants in z-order
+ * while preserving the relative order of siblings and top-level elements.
+ */
+export function enforceFrameZOrder(els: CanvasElement[]): void {
+  const frameIds = new Set<string>();
+  for (const el of els) {
+    if (el.type === 'frame') frameIds.add(el.id);
+  }
+  if (frameIds.size === 0) return;
+
+  const childrenByParent = new Map<string, CanvasElement[]>();
+  const roots: CanvasElement[] = [];
+  for (const el of els) {
+    if (el.parentFrameId && frameIds.has(el.parentFrameId) && el.parentFrameId !== el.id) {
+      const list = childrenByParent.get(el.parentFrameId);
+      if (list) list.push(el);
+      else childrenByParent.set(el.parentFrameId, [el]);
+    } else {
+      roots.push(el);
+    }
+  }
+
+  const ordered: CanvasElement[] = [];
+  const visited = new Set<string>();
+  const emit = (el: CanvasElement) => {
+    if (visited.has(el.id)) return;
+    visited.add(el.id);
+    ordered.push(el);
+    const kids = childrenByParent.get(el.id);
+    if (kids) {
+      for (const k of kids) emit(k);
+    }
+  };
+  for (const r of roots) emit(r);
+  for (const el of els) emit(el);
+
+  for (let i = 0; i < ordered.length; i++) {
+    els[i] = ordered[i];
+  }
+}
+
+export function getAncestorClipChain(
+  el: CanvasElement,
+  byId: ReadonlyMap<string, CanvasElement>
+): { bounds: Bounds; radius: number }[] {
+  if (!el.parentFrameId) return [];
+  const chain: { bounds: Bounds; radius: number }[] = [];
+  const visited = new Set<string>([el.id]);
+  let curId: string | undefined = el.parentFrameId;
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const parent = byId.get(curId);
+    if (!parent) break;
+    if (parent.type === 'frame' && !parent.hidden && (parent.clipContent ?? Boolean(parent.autoLayout?.enabled))) {
+      chain.push({ bounds: getBounds(parent), radius: parent.radius !== undefined ? parent.radius : 12 });
+    }
+    curId = parent.parentFrameId;
+  }
+  return chain.reverse();
+}
+
+export function isEffectivelyHidden(el: CanvasElement, byId: ReadonlyMap<string, CanvasElement>): boolean {
+  if (el.hidden) return true;
+  const visited = new Set<string>([el.id]);
+  let curId = el.parentFrameId;
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const p = byId.get(curId);
+    if (!p) break;
+    if (p.hidden) return true;
+    curId = p.parentFrameId;
+  }
+  return false;
+}
+
+export function isEffectivelyLocked(el: CanvasElement, byId: ReadonlyMap<string, CanvasElement>): boolean {
+  if (el.locked) return true;
+  const visited = new Set<string>([el.id]);
+  let curId = el.parentFrameId;
+  while (curId && !visited.has(curId)) {
+    visited.add(curId);
+    const p = byId.get(curId);
+    if (!p) break;
+    if (p.locked) return true;
+    curId = p.parentFrameId;
+  }
+  return false;
+}
+
+export function fitFrameToChildren(els: CanvasElement[], frameId: string, pad = 24): boolean {
+  const frame = els.find((e) => e.id === frameId && e.type === 'frame');
+  if (!frame || frame.locked) return false;
+  const descIds = getDescendantIds(els, frameId);
+  const children = els.filter((e) => descIds.has(e.id) && !e.hidden);
+  if (children.length === 0) return false;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const child of children) {
+    const b = getBounds(child);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w);
+    maxY = Math.max(maxY, b.y + b.h);
+  }
+  frame.x = Math.round(minX - pad);
+  frame.y = Math.round(minY - pad);
+  frame.w = Math.max(80, Math.round(maxX - minX + pad * 2));
+  frame.h = Math.max(60, Math.round(maxY - minY + pad * 2));
+  syncBoundConnectors(els);
+  return true;
+}
+
+export function wrapSelectionInFrame(els: CanvasElement[], selectedIds: ReadonlySet<string>, pad = 24): { elements: CanvasElement[]; frame: CanvasElement } | null {
+  const selected = els.filter((e) => selectedIds.has(e.id) && !e.locked && !e.hidden);
+  if (selected.length === 0) return null;
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  for (const el of selected) {
+    const b = getBounds(el);
+    minX = Math.min(minX, b.x);
+    minY = Math.min(minY, b.y);
+    maxX = Math.max(maxX, b.x + b.w);
+    maxY = Math.max(maxY, b.y + b.h);
+  }
+  const commonParent = selected.every((e) => e.parentFrameId && e.parentFrameId === selected[0].parentFrameId)
+    ? selected[0].parentFrameId
+    : undefined;
+  const frame = makeEl('frame', {
+    x: Math.round(minX - pad),
+    y: Math.round(minY - pad),
+    w: Math.max(120, Math.round(maxX - minX + pad * 2)),
+    h: Math.max(80, Math.round(maxY - minY + pad * 2)),
+    text: 'Frame',
+    ...(commonParent ? { parentFrameId: commonParent } : {}),
+  });
+  const next = els.map((el) => {
+    if (!selectedIds.has(el.id)) return el;
+    // Only reparent top-most selected elements (keep nested children attached to their selected inner frame)
+    if (el.parentFrameId && selectedIds.has(el.parentFrameId)) return el;
+    return { ...el, parentFrameId: frame.id };
+  });
+  const firstIdx = next.findIndex((el) => selectedIds.has(el.id));
+  const insertAt = firstIdx >= 0 ? firstIdx : next.length;
+  next.splice(insertAt, 0, frame);
+  enforceFrameZOrder(next);
+  applyAutoLayout(next);
+  return { elements: next, frame };
+}
+
+export function unwrapFrame(els: CanvasElement[], frameId: string): { elements: CanvasElement[]; childIds: string[] } | null {
+  const frame = els.find((e) => e.id === frameId && e.type === 'frame');
+  if (!frame || frame.locked) return null;
+  const childIds: string[] = [];
+  const next = els
+    .filter((el) => el.id !== frameId)
+    .map((el) => {
+      if (el.parentFrameId !== frameId) return el;
+      childIds.push(el.id);
+      const copy = { ...el };
+      if (frame.parentFrameId) {
+        copy.parentFrameId = frame.parentFrameId;
+      } else {
+        delete copy.parentFrameId;
+        delete copy.layoutPosition;
+        delete copy.alignSelf;
+        delete copy.flexGrow;
+      }
+      return copy;
+    });
+  enforceFrameZOrder(next);
+  applyAutoLayout(next);
+  return { elements: next, childIds };
+}
+
 export function adoptFrameChildren(els: CanvasElement[], frameId: string) {
   const frame = els.find((e) => e.id === frameId);
   if (!frame) return;
@@ -101,6 +275,7 @@ export function adoptFrameChildren(els: CanvasElement[], frameId: string) {
       }
     }
   }
+  enforceFrameZOrder(els);
 }
 
 function getFrameDepth(byId: Map<string, CanvasElement>, el: CanvasElement): number {
@@ -311,13 +486,17 @@ export function applyAutoLayout(els: CanvasElement[]) {
     }
   }
 
+  enforceFrameZOrder(els);
   syncBoundConnectors(els, byId);
 }
 
 export interface DropTargetInfo {
+  kind: 'auto-layout' | 'freeform';
   frameId: string;
+  frameBounds: Bounds;
+  frameRadius: number;
   insertIndex: number;
-  indicator: { x1: number; y1: number; x2: number; y2: number };
+  indicator?: { x1: number; y1: number; x2: number; y2: number };
 }
 
 export function computeDropTarget(
@@ -326,11 +505,21 @@ export function computeDropTarget(
   wx: number,
   wy: number
 ): DropTargetInfo | null {
-  // Prefer topmost Auto Layout frame containing (wx, wy)
+  // Skip connectors-only drags (lines/arrows bind to anchors rather than nesting in frames)
+  const hasNestable = els.some((el) => draggedIds.has(el.id) && el.type !== 'line' && el.type !== 'arrow');
+  if (!hasNestable) return null;
+
+  const byId = new Map(els.map((e) => [e.id, e]));
+  // Prefer topmost visible, unlocked frame containing (wx, wy) that isn't dragged or a descendant of a dragged frame
   let targetFrame: CanvasElement | null = null;
   for (let i = els.length - 1; i >= 0; i--) {
     const el = els[i];
-    if (el.type !== 'frame' || !el.autoLayout?.enabled || el.hidden || el.locked || draggedIds.has(el.id)) continue;
+    if (el.type !== 'frame' || isEffectivelyHidden(el, byId) || isEffectivelyLocked(el, byId) || draggedIds.has(el.id)) continue;
+    let isInsideDragged = false;
+    for (const did of draggedIds) {
+      if (isDescendantOf(els, el.id, did)) { isInsideDragged = true; break; }
+    }
+    if (isInsideDragged) continue;
     const fb = getBounds(el);
     if (wx >= fb.x && wx <= fb.x + fb.w && wy >= fb.y && wy <= fb.y + fb.h) {
       targetFrame = el;
@@ -339,8 +528,20 @@ export function computeDropTarget(
   }
   if (!targetFrame) return null;
 
-  const cfg = targetFrame.autoLayout!;
   const fb = getBounds(targetFrame);
+  const frameRadius = targetFrame.radius !== undefined ? targetFrame.radius : 12;
+
+  if (!targetFrame.autoLayout?.enabled) {
+    return {
+      kind: 'freeform',
+      frameId: targetFrame.id,
+      frameBounds: fb,
+      frameRadius,
+      insertIndex: -1,
+    };
+  }
+
+  const cfg = targetFrame.autoLayout;
   const pad = Math.max(0, cfg.padding ?? 16);
   const siblings = els.filter(
     (el) => el.parentFrameId === targetFrame!.id && !draggedIds.has(el.id) && !el.hidden && el.layoutPosition !== 'absolute'
@@ -359,7 +560,10 @@ export function computeDropTarget(
       barX = sb.x + sb.w + Math.min(8, cfg.gap / 2);
     }
     return {
+      kind: 'auto-layout',
       frameId: targetFrame.id,
+      frameBounds: fb,
+      frameRadius,
       insertIndex,
       indicator: { x1: barX, y1: fb.y + pad, x2: barX, y2: fb.y + fb.h - pad },
     };
@@ -378,7 +582,10 @@ export function computeDropTarget(
     barY = sb.y + sb.h + Math.min(8, cfg.gap / 2);
   }
   return {
+    kind: 'auto-layout',
     frameId: targetFrame.id,
+    frameBounds: fb,
+    frameRadius,
     insertIndex,
     indicator: { x1: fb.x + pad, y1: barY, x2: fb.x + fb.w - pad, y2: barY },
   };
