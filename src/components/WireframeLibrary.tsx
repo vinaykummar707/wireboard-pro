@@ -989,6 +989,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                   {/* Spacious Right Visual Gallery */}
                   <div
                     ref={listRef}
+                    data-library-gallery=""
                     className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-7 sm:px-8"
                   >
                     {qNorm ? (

@@ -2,7 +2,29 @@ import { memo, useEffect, useRef, useState } from 'react';
 import type { CanvasElement, WireframeTheme } from '../types/canvas';
 import { getBounds } from '../utils/geometry';
 import { drawElement, type DrawingContext } from '../utils/renderer';
-import { drawMidFiWireframe } from '../utils/renderMidFiWireframe';
+import type { drawMidFiWireframe as DrawMidFiFn } from '../utils/renderMidFiWireframe';
+
+let cachedDrawMidFi: typeof DrawMidFiFn | undefined;
+let midFiPromise: Promise<typeof DrawMidFiFn | undefined> | null = null;
+
+function loadMidFiRenderer(onLoaded: () => void): typeof DrawMidFiFn | undefined {
+  if (cachedDrawMidFi) return cachedDrawMidFi;
+  if (!midFiPromise) {
+    midFiPromise = import('../utils/renderMidFiWireframe')
+      .then((mod) => {
+        cachedDrawMidFi = mod.drawMidFiWireframe;
+        return cachedDrawMidFi;
+      })
+      .catch(() => {
+        midFiPromise = null;
+        return undefined;
+      });
+  }
+  void midFiPromise.then((fn) => {
+    if (fn) onLoaded();
+  });
+  return undefined;
+}
 
 const previewImageCache = new Map<string, HTMLImageElement>();
 const previewImageListeners = new Map<string, Set<() => void>>();
@@ -174,13 +196,20 @@ export const LiveElementPreview = memo(function LiveElementPreview({
     const rawCtx = canvas.getContext('2d');
     if (!rawCtx) return;
 
+    let unmounted = false;
+    const onAsyncReady = () => {
+      if (!unmounted) setImgTick((t) => t + 1);
+    };
+
     const ctx = rawCtx as unknown as DrawingContext & CanvasRenderingContext2D;
     ctx.renderOptions = {
       sketchMode,
       fastRender: false,
       wireframeTheme,
     };
-    ctx.drawMidFi = drawMidFiWireframe;
+    ctx.drawMidFi = elements.some((el) => el.type.startsWith('wf-mf-'))
+      ? loadMidFiRenderer(onAsyncReady)
+      : cachedDrawMidFi;
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
@@ -199,13 +228,9 @@ export const LiveElementPreview = memo(function LiveElementPreview({
     ctx.translate(offsetX, offsetY);
     ctx.scale(scale, scale);
 
-    let unmounted = false;
-    const onImgLoad = () => {
-      if (!unmounted) setImgTick((t) => t + 1);
-    };
     const prepared = {
       images: {
-        get: (_el: CanvasElement, src: string) => getPreviewImage(src, onImgLoad),
+        get: (_el: CanvasElement, src: string) => getPreviewImage(src, onAsyncReady),
       },
     };
 

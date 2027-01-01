@@ -1334,7 +1334,7 @@ export default function App() {
                     );
                   })}
                 </div>
-                <div className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
+                <div role="group" aria-label="Soft Autumn Palette" className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
                   {SOFT_AUTUMN_COLORS.map((color) => {
                     const isSel = store.pageBackground === color;
                     return (

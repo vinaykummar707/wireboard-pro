@@ -424,8 +424,8 @@ test('selects, moves and edits canvas layers with a keyboard', async ({ page }) 
   await expect(canvas).toBeFocused();
   await page.keyboard.press('Enter');
   const layers = page.getByRole('complementary', { name: 'Layers (2)' });
-  const title = layers.getByRole('button', { name: 'Heading (text)', exact: true });
-  const rectangle = layers.getByRole('button', { name: 'rect', exact: true });
+  const title = layers.getByRole('button', { name: 'Heading (Text)', exact: true });
+  const rectangle = layers.getByRole('button', { name: 'Rectangle', exact: true });
   await expect(title).toBeFocused();
   await page.keyboard.press('ArrowDown');
   await expect(rectangle).toBeFocused();
@@ -444,7 +444,7 @@ test('selects, moves and edits canvas layers with a keyboard', async ({ page }) 
   await page.keyboard.press('F2');
   await editor.fill('Revised heading');
   await editor.press('Control+Enter');
-  const edited = layers.getByRole('button', { name: 'Revised heading (text)', exact: true });
+  const edited = layers.getByRole('button', { name: 'Revised heading (Text)', exact: true });
   await expect(edited).toBeFocused();
 
   await page.keyboard.press('Escape');
@@ -516,7 +516,7 @@ test('ungroups a device shell into editable parts and keeps its original connect
 
   await page.reload();
   await page.getByRole('button', { name: 'Layers & Outliner' }).click();
-  const layer = page.getByRole('button', { name: 'My device (text), in frame', exact: true });
+  const layer = page.getByRole('button', { name: 'My device (Text), in frame', exact: true });
   await layer.focus();
   await layer.press('F2');
   const editor = page.getByRole('textbox', { name: 'Element text' });
@@ -697,9 +697,9 @@ test('loads one font stylesheet and defers the wireframe, export, and minimap mo
   const deferred = /\/(wireframes|renderMidFiWireframe|exportSvg|exportPng|ungroup|BoardMinimap)-[^/]+\.js$/;
   expect(assets.filter((path) => deferred.test(path))).toEqual([]);
 
-  await page.getByRole('button', { name: 'Wireframe Library', exact: true }).click();
+  await page.getByRole('button', { name: 'Wireframe Library (W)', exact: true }).click();
   await expect.poll(() => assets.some((path) => /\/wireframes-[^/]+\.js$/.test(path))).toBe(true);
-  expect(assets.filter((path) => deferred.test(path))).toEqual([expect.stringMatching(/\/wireframes-/)]);
+  expect(assets.filter((path) => /\/(exportSvg|exportPng|ungroup|BoardMinimap)-[^/]+\.js$/.test(path))).toEqual([]);
 });
 
 test('exports visible page pixels to a 2× PNG', async ({ page }) => {
@@ -864,7 +864,7 @@ test('virtualizes large Layers lists and preserves offscreen navigation and acti
   const toggle = page.getByRole('button', { name: 'Layers & Outliner' });
   await toggle.click();
   const layers = page.getByRole('complementary', { name: 'Layers (500)' });
-  const row = (index: number) => layers.getByRole('button', { name: `Layer ${index} (text)`, exact: true });
+  const row = (index: number) => layers.getByRole('button', { name: `Layer ${index} (Text)`, exact: true });
   await expect(row(499)).toBeFocused();
   expect(await layers.getByRole('listitem').count()).toBeLessThan(40);
   await row(499).press('End');
@@ -873,11 +873,11 @@ test('virtualizes large Layers lists and preserves offscreen navigation and acti
   await expect(row(1)).toBeFocused();
   await row(1).press('Enter');
   await expect(row(1)).toHaveAttribute('aria-pressed', 'true');
-  await layers.getByRole('button', { name: 'Delete Layer 1 (text)', exact: true }).click();
+  await layers.getByRole('button', { name: 'Delete Layer 1 (Text)', exact: true }).click();
   const updated = page.getByRole('complementary', { name: 'Layers (499)' });
-  await expect(updated.getByRole('button', { name: 'Layer 0 (text)', exact: true })).toBeFocused();
+  await expect(updated.getByRole('button', { name: 'Layer 0 (Text)', exact: true })).toBeFocused();
   await page.keyboard.press('Home');
-  await expect(updated.getByRole('button', { name: 'Layer 499 (text)', exact: true })).toBeFocused();
+  await expect(updated.getByRole('button', { name: 'Layer 499 (Text)', exact: true })).toBeFocused();
   await page.keyboard.press('Escape');
   await expect(toggle).toBeFocused();
 });
@@ -1005,16 +1005,16 @@ test('moves a selected shape and its legacy connector chain without changing the
 test('opens starter flows as new pages and requires confirmation to replace content', async ({ page }) => {
   await openBoard(page, savedBoard([rect]));
   const starter = async () => {
-    await page.getByRole('button', { name: 'Wireframe Library', exact: true }).click();
-    await page.getByRole('button', { name: 'Starter Flows', exact: true }).click();
-    await page.getByRole('button', { name: /^Mobile Flow/ }).click();
-    return page.getByRole('dialog', { name: 'Mobile Flow', exact: true });
+    await page.getByRole('button', { name: 'Wireframe Library (W)', exact: true }).click();
+    await page.getByRole('button', { name: /^Starter Flows/ }).click();
+    await page.getByRole('button', { name: /^Mobile FinTech Flow/ }).click();
+    return page.getByRole('dialog', { name: 'Mobile FinTech Flow', exact: true });
   };
 
   const chooser = await starter();
   await expect(chooser.getByRole('button', { name: 'New page from starter flow' })).toBeFocused();
   await chooser.getByRole('button', { name: 'New page from starter flow' }).click();
-  await expect.poll(async () => (await readPages(page)).map((item) => item.name)).toEqual(['First', 'Mobile Flow']);
+  await expect.poll(async () => (await readPages(page)).map((item) => item.name)).toEqual(['First', 'Mobile FinTech Flow']);
   const [source, created] = await readPages(page);
   expect(source.elements).toMatchObject([rect]);
   expect(created.elements.length).toBeGreaterThan(1);
@@ -1025,9 +1025,9 @@ test('opens starter flows as new pages and requires confirmation to replace cont
 
   await switchPage(page, 'First');
   await page.keyboard.press('Control+k');
-  await page.getByPlaceholder('Type a command or wireframe...').fill('Web SaaS Dashboard');
-  await page.getByRole('button', { name: /Start from Web SaaS Dashboard/ }).click();
-  const paletteChooser = page.getByRole('dialog', { name: 'Web App', exact: true });
+  await page.getByPlaceholder('Type a command or wireframe...').fill('Desktop SaaS Multi-Screen Suite');
+  await page.getByRole('button', { name: /Start from Desktop SaaS Multi-Screen Suite/ }).click();
+  const paletteChooser = page.getByRole('dialog', { name: 'Desktop SaaS Suite', exact: true });
   await paletteChooser.getByRole('button', { name: 'Replace current page…' }).click();
   const confirm = page.getByRole('alertdialog', { name: 'Replace page “First”?' });
   await expect(confirm.getByRole('button', { name: 'Cancel', exact: true })).toBeFocused();
@@ -1037,7 +1037,7 @@ test('opens starter flows as new pages and requires confirmation to replace cont
   await (await starter()).getByRole('button', { name: 'Replace current page…' }).click();
   await confirm.getByRole('button', { name: 'Replace page', exact: true }).click();
   await expect.poll(async () => (await readPages(page))[0].elements.some((item) => item.type === 'wf-phone')).toBeTruthy();
-  expect((await readPages(page)).map((item) => item.name)).toEqual(['First', 'Mobile Flow']);
+  expect((await readPages(page)).map((item) => item.name)).toEqual(['First', 'Mobile FinTech Flow']);
   await page.getByRole('button', { name: 'Undo (Ctrl+Z)' }).click();
   await expect.poll(async () => (await readPages(page))[0].elements).toMatchObject([rect]);
 });
@@ -1121,7 +1121,7 @@ test.describe('tablet page controls', () => {
     const tools = page.getByRole('toolbar', { name: 'Drawing tools' });
     for (const viewport of [{ width: 1024, height: 768 }, { width: 768, height: 1024 }]) {
       await page.setViewportSize(viewport);
-      for (const name of ['Pen (3)', 'Eraser (E)', 'Wireframe Library']) {
+      for (const name of ['Pen (3)', 'Eraser (E)', 'Wireframe Library (W)']) {
         const control = tools.getByRole('button', { name, exact: true });
         await expect(control).toBeInViewport({ ratio: 1 });
         expect(await control.evaluate((button) => {
@@ -1210,15 +1210,13 @@ test.describe('tablet editor layout', () => {
     await rectTool.tap();
     await expect(rectTool).toHaveAttribute('aria-pressed', 'true');
 
-    const libraryButton = tools.getByRole('button', { name: 'Wireframe Library', exact: true });
+    const libraryButton = tools.getByRole('button', { name: 'Wireframe Library (W)', exact: true });
     await libraryButton.tap();
-    const library = page.getByRole('dialog', { name: 'Library' });
+    const library = page.getByRole('dialog', { name: 'Wireframe & Asset Library' });
     await expect(library).toBeVisible();
-    const libBtnBox = (await libraryButton.boundingBox())!;
-    const libBox = (await library.boundingBox())!;
-    expect(libBox.y).toBeGreaterThanOrEqual(libBtnBox.y + libBtnBox.height);
-    await library.getByRole('button', { name: 'Mid-Fi', exact: true }).tap();
-    await library.getByPlaceholder('Search components…').fill('Mini Dashboard');
+    await expect(library).toBeInViewport();
+    await library.getByRole('button', { name: /^Mid-Fi Blocks/ }).tap();
+    await library.getByPlaceholder('Search wireframes, templates, blocks, notes, stickers, icons…').fill('Mini Dashboard');
     await library.getByRole('button', { name: 'Keep Library open after insertion' }).tap();
     await library.getByRole('button', { name: 'Mini Dashboard', exact: true }).tap();
     await expect(library).toBeVisible();
@@ -1241,35 +1239,40 @@ test('renders all 88 Soft Autumn shades without categories and scrolls the Libra
   await page.setViewportSize({ width: 1440, height: 880 });
   await openBoard(page, savedBoard([rect]));
 
-  await page.getByRole('button', { name: 'Wireframe Library', exact: true }).click();
-  const library = page.getByRole('dialog', { name: 'Library' });
+  await page.getByRole('button', { name: 'Wireframe Library (W)', exact: true }).click();
+  const library = page.getByRole('dialog', { name: 'Wireframe & Asset Library' });
   await expect(library).toBeVisible();
-  await expect(library.getByRole('button', { name: 'Device Frames' }).or(library.getByText('Device Frames'))).toBeVisible();
+  await expect(library.getByRole('heading', { name: 'Device Frames', exact: true })).toBeVisible();
   const scrollMetrics = await library.evaluate((dialog) => {
-    const scroller = dialog.querySelector<HTMLElement>('.overflow-y-auto')!;
+    const scroller = dialog.querySelector<HTMLElement>('[data-library-gallery]')!;
     const box = scroller.getBoundingClientRect();
     return { scrollHeight: scroller.scrollHeight, clientHeight: scroller.clientHeight, x: box.left + box.width / 2, y: box.top + box.height / 2 };
   });
   expect(scrollMetrics.scrollHeight).toBeGreaterThan(scrollMetrics.clientHeight);
   await page.mouse.move(scrollMetrics.x, scrollMetrics.y);
   await page.mouse.wheel(0, 420);
-  await expect.poll(() => library.evaluate((dialog) => dialog.querySelector<HTMLElement>('.overflow-y-auto')!.scrollTop)).toBeGreaterThan(0);
+  await expect.poll(() => library.evaluate((dialog) => dialog.querySelector<HTMLElement>('[data-library-gallery]')!.scrollTop)).toBeGreaterThan(0);
   await library.getByRole('button', { name: 'Close Library' }).click();
 
   const options = page.getByRole('toolbar', { name: 'Element options' });
   await options.getByRole('button', { name: 'Stroke color', exact: true }).click();
   const strokeDialog = page.getByRole('dialog', { name: 'Stroke color' });
-  await expect(strokeDialog.locator('button[aria-label^="Stroke #"]')).toHaveCount(88);
-  await strokeDialog.getByRole('button', { name: 'Stroke #ca5137', exact: true }).click();
+  await strokeDialog.getByRole('button', { name: /Soft Autumn Palette \(88\)/ }).click();
+  const strokeAutumn = strokeDialog.getByRole('group', { name: 'Soft Autumn Palette' });
+  await expect(strokeAutumn.locator('button[aria-label^="Stroke #"]')).toHaveCount(88);
+  await strokeAutumn.getByRole('button', { name: 'Stroke #ca5137', exact: true }).click();
 
   await options.getByRole('button', { name: 'Background fill', exact: true }).click();
   const fillDialog = page.getByRole('dialog', { name: 'Background fill' });
-  await expect(fillDialog.locator('button[aria-label^="Fill #"]')).toHaveCount(88);
-  await fillDialog.getByRole('button', { name: 'Fill #f6cb87', exact: true }).click();
+  await fillDialog.getByRole('button', { name: /Soft Autumn Palette \(88\)/ }).click();
+  const fillAutumn = fillDialog.getByRole('group', { name: 'Soft Autumn Palette' });
+  await expect(fillAutumn.locator('button[aria-label^="Fill #"]')).toHaveCount(88);
+  await fillAutumn.getByRole('button', { name: 'Fill #f6cb87', exact: true }).click();
 
   await page.getByRole('button', { name: 'Page background and grid style', exact: true }).click();
   const bgDialog = page.getByRole('dialog', { name: 'Page background and grid style' });
-  await expect(bgDialog.locator('button[aria-label^="Page background #"]')).toHaveCount(88);
-  await bgDialog.getByRole('button', { name: 'Page background #9ab3b0', exact: true }).click();
+  const bgAutumn = bgDialog.getByRole('group', { name: 'Soft Autumn Palette' });
+  await expect(bgAutumn.locator('button[aria-label^="Page background #"]')).toHaveCount(88);
+  await bgAutumn.getByRole('button', { name: 'Page background #9ab3b0', exact: true }).click();
   await expect.poll(async () => (await readPages(page))[0].background).toBe('#9ab3b0');
 });

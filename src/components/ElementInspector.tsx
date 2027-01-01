@@ -335,7 +335,7 @@ function ColorPickerContent({
           <span>{showExtended ? 'Hide' : 'Show'}</span>
         </button>
         {showExtended && (
-          <div className="mt-1.5 grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
+          <div role="group" aria-label="Soft Autumn Palette" className="mt-1.5 grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
             {SOFT_AUTUMN_COLORS.map((c) => (
               <AriaButton
                 key={c}
