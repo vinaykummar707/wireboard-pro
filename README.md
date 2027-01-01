@@ -1,4 +1,4 @@
-# WireBoard Pro
+# Pluto Board Pro
 
 Mobile-, tablet-, and desktop-friendly infinite canvas whiteboard and wireframe studio built with **React 19 + TypeScript + Tailwind CSS v4 + Zustand**.
 
