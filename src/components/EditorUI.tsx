@@ -262,6 +262,7 @@ export interface AriaPopoverProps {
   headingId?: string;
   'aria-label'?: string;
   isDark?: boolean;
+  isNonModal?: boolean;
   isOpen?: boolean;
   onOpenChange?: (open: boolean) => void;
   triggerClassName?: string;
@@ -278,6 +279,7 @@ export const AriaPopover: React.FC<AriaPopoverProps> = ({
   headingId,
   'aria-label': ariaLabel,
   isDark,
+  isNonModal = true,
   isOpen,
   onOpenChange,
   triggerClassName = '',
@@ -297,7 +299,7 @@ export const AriaPopover: React.FC<AriaPopoverProps> = ({
       </Button>
     </ControlTooltip>
     <Popover
-      isNonModal
+      isNonModal={isNonModal}
       placement={placement}
       offset={offset}
       containerPadding={16}

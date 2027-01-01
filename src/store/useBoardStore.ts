@@ -603,7 +603,7 @@ async function hydrate() {
         if (recovered) {
           board = recovered;
           try {
-            await storage.writeDocument(recovered, job.token);
+            await storage.writeDocument(compactBoardMedia(recovered), job.token);
             clearRecovery(job.token);
           } catch {
             pendingSave = { kind: 'document', token: job.token };
@@ -628,7 +628,7 @@ async function hydrate() {
       if (board) {
         const token = newToken();
         try {
-          const migrated = await storage.writeDocument(board, token, true);
+          const migrated = await storage.writeDocument(compactBoardMedia(board), token, true);
           if (!migrated) board = (await storage.read()).board;
         } catch {
           pendingSave = { kind: 'document', token };

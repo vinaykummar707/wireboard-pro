@@ -300,10 +300,12 @@ test('round-trips a full board backup after explicit confirmation', async ({ pag
   };
   await openBoard(page, board);
   const backup = await downloadText(page, 'Download JSON Backup');
+  const compactedSecond = { ...second, elements: [{ ...rect, id: 'picture', type: 'image', imageAssetId: 'asset_1' }] };
   expect(JSON.parse(backup)).toMatchObject({
     format: 'wireboard-pro', version: 1, board: {
-      title: board.title, pages: [first, second], activePageId: second.id,
+      title: board.title, pages: [first, compactedSecond], activePageId: second.id,
       theme: 'dark', canvasFont: 'caveat', gridMode: 'cross', snapToGrid: true, sketchMode: true,
+      mediaAssets: { asset_1: embeddedPng },
     },
   });
 

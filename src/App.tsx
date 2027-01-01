@@ -171,6 +171,7 @@ export default function App() {
   const [pendingRestore, setPendingRestore] = useState<PersistedBoard | null>(null);
   const [backupError, setBackupError] = useState<string | null>(null);
   const backupFileRef = useRef<HTMLInputElement | null>(null);
+  const chooseBackupBtnRef = useRef<HTMLButtonElement | null>(null);
   const backupReadRef = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -1539,6 +1540,7 @@ export default function App() {
             title="Export or restore board"
             aria-label="Export or restore board"
             isDark={isDark}
+            isNonModal={false}
             isOpen={exportOpen}
             onOpenChange={(open) => { if (open) setExportOpen(true); else closeExport(); }}
             placement="right"
@@ -1618,6 +1620,7 @@ export default function App() {
                   <span>Download JSON Backup</span>
                 </AriaButton>
                 <AriaButton
+                  buttonRef={chooseBackupBtnRef}
                   onPress={() => backupFileRef.current?.click()}
                   className={`min-h-9 w-full !justify-start gap-2 rounded-lg border border-current/15 px-3 text-xs font-semibold ${hoverItem}`}
                 >
@@ -1632,7 +1635,15 @@ export default function App() {
                   </p>
                   <div className="flex flex-wrap gap-2">
                     <AriaButton onPress={restoreBackup} className="rounded-lg bg-[#6965db] px-3 py-2 text-xs font-semibold text-white">Replace Board</AriaButton>
-                    <AriaButton onPress={() => setPendingRestore(null)} className={`rounded-lg px-2 text-xs ${hoverItem}`}>Cancel Restore</AriaButton>
+                    <AriaButton
+                      onPress={() => {
+                        chooseBackupBtnRef.current?.focus();
+                        setPendingRestore(null);
+                      }}
+                      className={`rounded-lg px-2 text-xs ${hoverItem}`}
+                    >
+                      Cancel Restore
+                    </AriaButton>
                   </div>
                 </div>
               )}

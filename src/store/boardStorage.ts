@@ -41,13 +41,17 @@ function sanitizeElement(value: unknown, mediaAssets?: Record<string, string>): 
   if (!el.imageSrc && el.imageAssetId && mediaAssets && text(mediaAssets[el.imageAssetId])) {
     el.imageSrc = mediaAssets[el.imageAssetId];
   }
+  const setOption = <K extends keyof CanvasElement>(key: K, val: CanvasElement[K] | undefined) => {
+    if (val !== undefined) el[key] = val;
+    else delete el[key];
+  };
   if (text(raw.stampKind)) el.stampKind = raw.stampKind as CanvasElement['stampKind'];
-  el.stickyVariant = option(raw.stickyVariant, ['classic', 'taped', 'pinned', 'lined', 'minimal', 'outline']);
-  el.swimlaneOrientation = option(raw.swimlaneOrientation, ['horizontal', 'vertical']);
-  el.imageFit = option(raw.imageFit, ['cover', 'contain', 'fill']);
-  el.imageMask = option(raw.imageMask, ['none', 'circle', 'browser', 'phone']);
-  el.imageFilter = option(raw.imageFilter, ['none', 'grayscale', 'muted']);
-  el.embedProvider = option(raw.embedProvider, ['youtube', 'loom', 'vimeo', 'figma', 'link']);
+  setOption('stickyVariant', option(raw.stickyVariant, ['classic', 'taped', 'pinned', 'lined', 'minimal', 'outline']));
+  setOption('swimlaneOrientation', option(raw.swimlaneOrientation, ['horizontal', 'vertical']));
+  setOption('imageFit', option(raw.imageFit, ['cover', 'contain', 'fill']));
+  setOption('imageMask', option(raw.imageMask, ['none', 'circle', 'browser', 'phone']));
+  setOption('imageFilter', option(raw.imageFilter, ['none', 'grayscale', 'muted']));
+  setOption('embedProvider', option(raw.embedProvider, ['youtube', 'loom', 'vimeo', 'figma', 'link']));
   const crop = record(raw.imageCrop);
   if (crop && num(crop.x) && num(crop.y) && num(crop.w) && num(crop.h) && crop.w > 0 && crop.h > 0) {
     el.imageCrop = {
@@ -64,19 +68,19 @@ function sanitizeElement(value: unknown, mediaAssets?: Record<string, string>): 
   for (const key of ['locked', 'hidden', 'containerOnly', 'clipContent', 'flipX', 'flipY', 'imageShadow', 'imageCaption'] as const) {
     if (typeof raw[key] === 'boolean') el[key] = raw[key];
   }
-  el.strokeStyle = option(raw.strokeStyle, ['solid', 'dashed', 'dotted']);
-  el.arrowHead = option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
-  el.startArrowHead = option(raw.startArrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']);
-  el.connectorStyle = option(raw.connectorStyle, ['straight', 'curved', 'elbow']);
-  el.fontWeight = option(raw.fontWeight, ['normal', 'bold']);
-  el.fontStyle = option(raw.fontStyle, ['normal', 'italic']);
-  el.textDecoration = option(raw.textDecoration, ['none', 'underline', 'line-through']);
-  el.textAlign = option(raw.textAlign, ['left', 'center', 'right']);
-  el.verticalAlign = option(raw.verticalAlign, ['top', 'middle', 'bottom']);
-  el.calloutTail = option(raw.calloutTail, ['bl', 'br', 'tl', 'tr']);
-  el.layoutPosition = option(raw.layoutPosition === 'auto' ? 'flow' : raw.layoutPosition, ['flow', 'absolute']);
-  el.alignSelf = option(raw.alignSelf, ['auto', 'start', 'center', 'end', 'stretch']);
-  el.flexGrow = option(raw.flexGrow, [0, 1]);
+  setOption('strokeStyle', option(raw.strokeStyle, ['solid', 'dashed', 'dotted']));
+  setOption('arrowHead', option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']));
+  setOption('startArrowHead', option(raw.startArrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']));
+  setOption('connectorStyle', option(raw.connectorStyle, ['straight', 'curved', 'elbow']));
+  setOption('fontWeight', option(raw.fontWeight, ['normal', 'bold']));
+  setOption('fontStyle', option(raw.fontStyle, ['normal', 'italic']));
+  setOption('textDecoration', option(raw.textDecoration, ['none', 'underline', 'line-through']));
+  setOption('textAlign', option(raw.textAlign, ['left', 'center', 'right']));
+  setOption('verticalAlign', option(raw.verticalAlign, ['top', 'middle', 'bottom']));
+  setOption('calloutTail', option(raw.calloutTail, ['bl', 'br', 'tl', 'tr']));
+  setOption('layoutPosition', option(raw.layoutPosition === 'auto' ? 'flow' : raw.layoutPosition, ['flow', 'absolute']));
+  setOption('alignSelf', option(raw.alignSelf, ['auto', 'start', 'center', 'end', 'stretch']));
+  setOption('flexGrow', option(raw.flexGrow, [0, 1]));
 
   if (Array.isArray(raw.points)) {
     el.points = raw.points.flatMap((value: unknown) => {
@@ -229,10 +233,12 @@ export function compactBoardMedia(board: PersistedBoard): PersistedBoard {
   const mediaAssets: Record<string, string> = {};
   const bySource = new Map<string, string>();
   let seq = 1;
-  const pages = board.pages.map((page) => ({
-    ...page,
-    elements: page.elements.map((el) => {
+  let anyChanged = false;
+  const pages = board.pages.map((page) => {
+    let pageChanged = false;
+    const elements = page.elements.map((el) => {
       if (!el.imageSrc) return el;
+      pageChanged = true;
       let assetId = el.imageAssetId || bySource.get(el.imageSrc);
       if (!assetId) {
         assetId = `asset_${seq++}`;
@@ -242,10 +248,15 @@ export function compactBoardMedia(board: PersistedBoard): PersistedBoard {
       bySource.set(el.imageSrc, assetId);
       const { imageSrc: _omitted, ...rest } = el;
       return { ...rest, imageAssetId: assetId };
-    }),
-  }));
+    });
+    if (!pageChanged) return page;
+    anyChanged = true;
+    return { ...page, elements };
+  });
+  if (!anyChanged && !board.mediaAssets) return board;
+  const { mediaAssets: _dropped, ...boardRest } = board;
   return {
-    ...board,
+    ...boardRest,
     pages,
     ...(Object.keys(mediaAssets).length ? { mediaAssets } : {}),
   };

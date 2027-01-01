@@ -323,7 +323,7 @@ export const DrawingDock = memo(function DrawingDock({
   return (
     <AriaToolbar
       aria-label="Drawing tools"
-      className={`pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border p-2 lg:flex-nowrap ${island}`}
+      className={`pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border p-2 xl:flex-nowrap ${island}`}
     >
       {TOOLS.map((item) => {
         const active = tool === item.id;
@@ -650,7 +650,7 @@ export const DrawingDock = memo(function DrawingDock({
                 </span>
               )}
             </AriaToggle>
-            {item.dividerAfter && <div className={`mx-1 hidden h-6 w-px shrink-0 lg:block ${divider}`} />}
+            {item.dividerAfter && <div className={`mx-1 hidden h-6 w-px shrink-0 xl:block ${divider}`} />}
           </React.Fragment>
         );
       })}

@@ -1,5 +1,12 @@
 import type { CanvasElement, StampKind } from '../types/canvas';
 
+const SHARP_CORNER_TYPES = new Set(['diamond', 'triangle', 'hexagon', 'parallelogram']);
+
+/** Return the default corner radius for an element type (polygons default to sharp corners). */
+export function defaultCornerRadius(type: string): number {
+  return SHARP_CORNER_TYPES.has(type) ? 0 : 10;
+}
+
 export function makeEl(type: string, props: Partial<CanvasElement>): CanvasElement {
   return {
     id: 'el_' + Math.random().toString(36).slice(2, 9) + Date.now().toString(36).slice(-3),
@@ -14,7 +21,7 @@ export function makeEl(type: string, props: Partial<CanvasElement>): CanvasEleme
     strokeStyle: 'solid',
     arrowHead: 'arrow',
     opacity: 1,
-    radius: 10,
+    ...(SHARP_CORNER_TYPES.has(type) ? {} : { radius: 10 }),
     text: '',
     ...props,
   };

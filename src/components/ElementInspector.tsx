@@ -124,7 +124,7 @@ import { useShallow } from 'zustand/react/shallow';
 import type { CanvasStageHandle } from './CanvasStage';
 import { useBoardStore } from '../store/useBoardStore';
 import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
-import { makeEl } from '../data/templates';
+import { defaultCornerRadius, makeEl } from '../data/templates';
 import { CODE_LANGUAGES, createDefaultTableData, STAMP_PRESETS, STICKY_COLORS, STICKY_VARIANTS, tableDataToText } from '../data/notes';
 import { getStickerDataUri, STICKER_CATEGORIES, type StickerCategory } from '../data/stickers';
 import { getBounds, isEditableText, LABELED_SHAPE_TYPES, NOTE_ELEMENT_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
@@ -524,7 +524,7 @@ export const ElementInspector = memo(function ElementInspector({
     ? (selectedEl.startArrowHead ?? (curArrow === 'double' ? 'arrow' : 'none'))
     : (store.style.startArrowHead ?? 'none');
   const curConn: ConnectorStyle = selectedEl ? (selectedEl.connectorStyle || 'straight') : store.style.connectorStyle;
-  const curRadius = selectedEl ? (selectedEl.radius !== undefined ? selectedEl.radius : 10) : store.style.radius;
+  const curRadius = selectedEl ? (selectedEl.radius !== undefined ? selectedEl.radius : defaultCornerRadius(selectedEl.type)) : store.style.radius;
   const curFontSize = selectedEl ? (selectedEl.fontSize || 14) : store.style.fontSize;
   const curFontWeight = selectedEl?.fontWeight ?? store.style.fontWeight ?? 'normal';
   const curFontStyle = selectedEl?.fontStyle ?? store.style.fontStyle ?? 'normal';
