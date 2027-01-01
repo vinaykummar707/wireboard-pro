@@ -1,9 +1,10 @@
 import type { CanvasElement } from '../types/canvas';
-import { isEmbeddedImage } from '../store/boardStorage';
+import { isEmbeddedImage, isSafeImageUrl } from '../store/boardStorage';
 import { measureExportScene, type PageExportOptions } from './exportSvg';
 import { drawElement, roundRectPath } from './renderer';
 import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
 import { drawMidFiWireframe } from './renderMidFiWireframe';
+import { getStickerDataUri } from '../data/stickers';
 
 const SCALE = 2;
 const MAX_EDGE = 8192;
@@ -21,17 +22,24 @@ export async function exportElementsToPng(elements: CanvasElement[], options: Pa
   }
 
   const images = new Map<string, HTMLImageElement>();
-  const sources = new Set(visible.flatMap((element) => element.type === 'image' && element.imageSrc ? [element.imageSrc] : []));
+  const sources = new Set(visible.flatMap((element) => {
+    if ((element.type === 'image' || element.type === 'embed') && element.imageSrc) return [element.imageSrc];
+    if (element.type === 'stamp') return [getStickerDataUri(element.stampKind)];
+    return [];
+  }));
   await Promise.all([...sources].map(async (source) => {
-    if (!isEmbeddedImage(source)) throw new Error('PNG export requires embedded images.');
+    const embedded = isEmbeddedImage(source);
+    if (!embedded && !isSafeImageUrl(source)) return;
     const image = new Image();
+    if (!embedded) image.crossOrigin = 'anonymous';
     image.src = source;
     try {
       await image.decode();
+      images.set(source, image);
     } catch {
-      throw new Error('An image could not be loaded for PNG export.');
+      if (embedded) throw new Error('An image could not be loaded for PNG export.');
+      // External CORS-blocked images gracefully fall back to placeholder in PNG export
     }
-    images.set(source, image);
   }));
 
   const canvas = document.createElement('canvas');
@@ -41,7 +49,11 @@ export async function exportElementsToPng(elements: CanvasElement[], options: Pa
   if (!context) throw new Error('Canvas is unavailable.');
   const drawing = Object.assign(context, {
     drawMidFi: drawMidFiWireframe,
-    renderOptions: { sketchMode: options.sketchMode ?? false, fastRender: false },
+    renderOptions: {
+      sketchMode: options.sketchMode ?? false,
+      fastRender: false,
+      wireframeTheme: options.wireframeTheme ?? 'indigo',
+    },
   });
   if (options.background) {
     drawing.fillStyle = options.background;

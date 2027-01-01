@@ -1,5 +1,5 @@
-import type { CanvasElement, ThemeMode } from '../types/canvas';
-import { isEmbeddedImage } from '../store/boardStorage';
+import type { CanvasElement, ThemeMode, WireframeTheme } from '../types/canvas';
+import { isEmbeddedImage, isSafeImageUrl } from '../store/boardStorage';
 import { getBounds } from './geometry';
 import { drawElement, roundRectPath } from './renderer';
 import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
@@ -11,15 +11,16 @@ export interface PageExportOptions {
   font?: string;
   background?: string;
   sketchMode?: boolean;
+  wireframeTheme?: WireframeTheme;
 }
 
 export function measureExportScene(
   elements: CanvasElement[],
-  { theme = 'light', font, sketchMode = false }: PageExportOptions,
+  { theme = 'light', font, sketchMode = false, wireframeTheme = 'indigo' }: PageExportOptions,
 ) {
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) throw new Error('Canvas is unavailable.');
-  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
+  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode, wireframeTheme), { drawMidFi: drawMidFiWireframe });
   const byId = new Map(elements.map((el) => [el.id, el]));
   const visible = elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
@@ -46,7 +47,11 @@ export function measureExportScene(
       }
     }
     drawElement(context, element, null, theme, font, (source, bounds) => {
-      if (isEmbeddedImage(source)) context.image(source, bounds);
+      if (isEmbeddedImage(source) || isSafeImageUrl(source)) {
+        const fit = element.imageFit ?? 'cover';
+        const aspect = fit === 'contain' ? 'xMidYMid meet' : fit === 'cover' ? 'xMidYMid slice' : 'none';
+        context.image(source, bounds, aspect);
+      }
     });
     if (clips.length) context.restore();
   }

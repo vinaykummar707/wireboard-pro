@@ -4,27 +4,27 @@ import { WIREFRAME_NAMES } from './wireframeNames';
 export const WIREFRAMES: WireframeDef[] = [
   // ---- Device Frames (7) ----
   {
-    id: 'wf-phone', cat: 'frames', name: WIREFRAME_NAMES['wf-phone'], w: 280, h: 560, text: 'iPhone Screen', defaultFill: '#ffffff',
+    id: 'wf-phone', cat: 'frames', name: WIREFRAME_NAMES['wf-phone'], w: 280, h: 560, text: 'iPhone Screen',
     svg: '<rect x="19" y="3" width="22" height="38" rx="4" fill="#fff"/><rect x="26" y="6" width="8" height="2.4" rx="1.2" fill="#0f172a"/><line x1="26" y1="37" x2="34" y2="37"/>'
   },
   {
-    id: 'wf-android', cat: 'frames', name: WIREFRAME_NAMES['wf-android'], w: 280, h: 560, text: 'Android Screen', defaultFill: '#ffffff',
+    id: 'wf-android', cat: 'frames', name: WIREFRAME_NAMES['wf-android'], w: 280, h: 560, text: 'Android Screen',
     svg: '<rect x="19" y="3" width="22" height="38" rx="3" fill="#fff"/><circle cx="30" cy="6.5" r="1.3" fill="#0f172a"/><rect x="25" y="36" width="10" height="2" rx="1" fill="#94a3b8"/>'
   },
   {
-    id: 'wf-tablet', cat: 'frames', name: WIREFRAME_NAMES['wf-tablet'], w: 560, h: 390, text: 'Tablet Landscape', defaultFill: '#ffffff',
+    id: 'wf-tablet', cat: 'frames', name: WIREFRAME_NAMES['wf-tablet'], w: 560, h: 390, text: 'Tablet Landscape',
     svg: '<rect x="5" y="6" width="50" height="32" rx="4" fill="#fff"/><circle cx="9" cy="22" r="1.3" fill="#64748b"/>'
   },
   {
-    id: 'wf-tablet-port', cat: 'frames', name: WIREFRAME_NAMES['wf-tablet-port'], w: 400, h: 540, text: 'Tablet Portrait', defaultFill: '#ffffff',
+    id: 'wf-tablet-port', cat: 'frames', name: WIREFRAME_NAMES['wf-tablet-port'], w: 400, h: 540, text: 'Tablet Portrait',
     svg: '<rect x="14" y="3" width="32" height="38" rx="4" fill="#fff"/><circle cx="30" cy="7" r="1.2" fill="#64748b"/>'
   },
   {
-    id: 'wf-laptop', cat: 'frames', name: WIREFRAME_NAMES['wf-laptop'], w: 620, h: 390, text: 'Laptop App', defaultFill: '#ffffff',
+    id: 'wf-laptop', cat: 'frames', name: WIREFRAME_NAMES['wf-laptop'], w: 620, h: 390, text: 'Laptop App',
     svg: '<rect x="9" y="6" width="42" height="26" rx="2.5" fill="#fff"/><path d="M3 32h54l-2 4H5l-2-4Z" fill="#cbd5e1"/>'
   },
   {
-    id: 'wf-browser', cat: 'frames', name: WIREFRAME_NAMES['wf-browser'], w: 580, h: 380, text: 'https://app.wireboard.dev', defaultFill: '#ffffff',
+    id: 'wf-browser', cat: 'frames', name: WIREFRAME_NAMES['wf-browser'], w: 580, h: 380, text: 'https://app.wireboard.dev',
     svg: '<rect x="4" y="6" width="52" height="32" rx="3" fill="#fff"/><line x1="4" y1="13" x2="56" y2="13"/><circle cx="9" cy="9.5" r="1" fill="#ef4444"/><circle cx="13" cy="9.5" r="1" fill="#f59e0b"/>'
   },
   {
@@ -60,7 +60,7 @@ export const WIREFRAMES: WireframeDef[] = [
 
   // ---- Inputs (10) ----
   {
-    id: 'wf-button', cat: 'inputs', name: WIREFRAME_NAMES['wf-button'], w: 180, h: 44, text: 'Continue', defaultFill: '#4f46e5',
+    id: 'wf-button', cat: 'inputs', name: WIREFRAME_NAMES['wf-button'], w: 180, h: 44, text: 'Continue',
     svg: '<rect x="8" y="14" width="44" height="16" rx="5" fill="#4f46e5" stroke="none"/><line x1="20" y1="22" x2="40" y2="22" stroke="#fff" stroke-width="2.4" stroke-linecap="round"/>'
   },
   {
@@ -148,7 +148,7 @@ export const WIREFRAMES: WireframeDef[] = [
     svg: '<rect x="5" y="14" width="50" height="16" rx="4" fill="#e0e7ff" stroke="#4f46e5"/><circle cx="13" cy="22" r="2.8" fill="#4f46e5" stroke="none"/><line x1="20" y1="22" x2="46" y2="22"/>'
   },
   {
-    id: 'wf-badge', cat: 'overlays', name: WIREFRAME_NAMES['wf-badge'], w: 96, h: 28, text: 'NEW v2.0', defaultFill: '#e0e7ff',
+    id: 'wf-badge', cat: 'overlays', name: WIREFRAME_NAMES['wf-badge'], w: 96, h: 28, text: 'NEW v2.0',
     svg: '<rect x="14" y="15" width="32" height="14" rx="7" fill="#e0e7ff" stroke="#4f46e5"/><line x1="22" y1="22" x2="38" y2="22" stroke="#4f46e5"/>'
   },
   // ---- Expanded UI Kit (12+ new elements) ----
@@ -157,7 +157,7 @@ export const WIREFRAMES: WireframeDef[] = [
     svg: '<circle cx="14" cy="22" r="5" fill="#4f46e5" stroke="none"/><line x1="19" y1="22" x2="25" y2="22" stroke="#4f46e5"/><circle cx="30" cy="22" r="5" fill="#fff" stroke="#4f46e5"/><line x1="35" y1="22" x2="41" y2="22" stroke="#cbd5e1"/><circle cx="46" cy="22" r="5" fill="#fff" stroke="#cbd5e1"/>'
   },
   {
-    id: 'wf-fab', cat: 'nav', name: WIREFRAME_NAMES['wf-fab'], w: 56, h: 56, text: '+', defaultFill: '#4f46e5',
+    id: 'wf-fab', cat: 'nav', name: WIREFRAME_NAMES['wf-fab'], w: 56, h: 56, text: '+',
     svg: '<circle cx="30" cy="22" r="13" fill="#4f46e5" stroke="none"/><line x1="24" y1="22" x2="36" y2="22" stroke="#fff" stroke-width="2.4"/><line x1="30" y1="16" x2="30" y2="28" stroke="#fff" stroke-width="2.4"/>'
   },
   {
@@ -189,7 +189,7 @@ export const WIREFRAMES: WireframeDef[] = [
     svg: '<circle cx="30" cy="22" r="13" stroke="#e2e8f0" stroke-width="5"/><path d="M30 9a13 13 0 1 1-11 20" stroke="#4f46e5" stroke-width="5" stroke-linecap="round"/>'
   },
   {
-    id: 'wf-chat', cat: 'content', name: WIREFRAME_NAMES['wf-chat'], w: 240, h: 66, text: 'Looks super clean! Ready to ship.', defaultFill: '#e0e7ff',
+    id: 'wf-chat', cat: 'content', name: WIREFRAME_NAMES['wf-chat'], w: 240, h: 66, text: 'Looks super clean! Ready to ship.',
     svg: '<rect x="8" y="10" width="42" height="22" rx="8" fill="#e0e7ff" stroke="#4f46e5"/><line x1="15" y1="18" x2="40" y2="18"/><line x1="15" y1="24" x2="32" y2="24" stroke-opacity="0.5"/>'
   },
   {
@@ -205,12 +205,61 @@ export const WIREFRAMES: WireframeDef[] = [
     svg: '<rect x="6" y="7" width="48" height="30" rx="3" fill="#e2e8f0"/><path d="M6 25l16-6 12 8 20-10" stroke="#94a3b8" stroke-width="1.5"/><circle cx="30" cy="19" r="4" fill="#ef4444" stroke="#fff" stroke-width="1.5"/>'
   },
   {
-    id: 'wf-tooltip', cat: 'overlays', name: WIREFRAME_NAMES['wf-tooltip'], w: 184, h: 48, text: 'Double-tap to edit text', defaultFill: '#0f172a',
+    id: 'wf-tooltip', cat: 'overlays', name: WIREFRAME_NAMES['wf-tooltip'], w: 184, h: 48, text: 'Double-tap to edit text',
     svg: '<rect x="8" y="12" width="44" height="18" rx="5" fill="#0f172a" stroke="none"/><polygon points="27,30 33,30 30,35" fill="#0f172a" stroke="none"/>'
   },
   {
     id: 'wf-empty', cat: 'overlays', name: WIREFRAME_NAMES['wf-empty'], w: 240, h: 162, text: 'No items yet\nTap + to create your first item',
     svg: '<rect x="8" y="6" width="44" height="32" rx="4" fill="#fff" stroke-dasharray="3 2"/><circle cx="30" cy="17" r="5" fill="#e2e8f0" stroke="none"/><line x1="18" y1="27" x2="42" y2="27"/>'
+  },
+  // ---- Core Primitives (12 new) ----
+  {
+    id: 'wf-segmented', cat: 'inputs', name: WIREFRAME_NAMES['wf-segmented'], w: 240, h: 38, text: 'Day | Week | Month',
+    svg: '<rect x="5" y="15" width="50" height="14" rx="4" fill="#e2e8f0" stroke="none"/><rect x="7" y="17" width="16" height="10" rx="3" fill="#4f46e5" stroke="none"/>'
+  },
+  {
+    id: 'wf-tags', cat: 'inputs', name: WIREFRAME_NAMES['wf-tags'], w: 270, h: 36, text: 'Design | React | Wireframe',
+    svg: '<rect x="5" y="16" width="16" height="12" rx="6" fill="#e0e7ff" stroke="#4f46e5"/><rect x="24" y="16" width="15" height="12" rx="6" fill="#f1f5f9"/><rect x="42" y="16" width="13" height="12" rx="6" fill="#f1f5f9"/>'
+  },
+  {
+    id: 'wf-stepper-input', cat: 'inputs', name: WIREFRAME_NAMES['wf-stepper-input'], w: 136, h: 40, text: '2',
+    svg: '<rect x="10" y="14" width="40" height="16" rx="3" fill="#fff"/><line x1="21" y1="14" x2="21" y2="30"/><line x1="39" y1="14" x2="39" y2="30"/><line x1="14" y1="22" x2="18" y2="22"/><line x1="42" y1="22" x2="46" y2="22"/><line x1="44" y1="20" x2="44" y2="24"/>'
+  },
+  {
+    id: 'wf-field', cat: 'inputs', name: WIREFRAME_NAMES['wf-field'], w: 256, h: 82, text: 'Email address\nalex@acme.co\nWe never share your email.',
+    svg: '<line x1="7" y1="10" x2="24" y2="10" stroke-width="2"/><rect x="7" y="14" width="46" height="14" rx="3" fill="#fff"/><line x1="7" y1="33" x2="34" y2="33" stroke-opacity="0.45"/>'
+  },
+  {
+    id: 'wf-richtext', cat: 'inputs', name: WIREFRAME_NAMES['wf-richtext'], w: 300, h: 146, text: 'Write formatted notes, specs, or comments here...',
+    svg: '<rect x="6" y="6" width="48" height="32" rx="3" fill="#fff"/><line x1="6" y1="15" x2="54" y2="15"/><line x1="11" y1="10.5" x2="26" y2="10.5" stroke-width="2"/><line x1="11" y1="22" x2="42" y2="22" stroke-opacity="0.45"/><line x1="11" y1="28" x2="34" y2="28" stroke-opacity="0.45"/>'
+  },
+  {
+    id: 'wf-alert', cat: 'overlays', name: WIREFRAME_NAMES['wf-alert'], w: 290, h: 74, text: 'info: Heads up\nYour changes will apply to all team members.',
+    svg: '<rect x="5" y="11" width="50" height="22" rx="4" fill="#dbeafe" stroke="#2563eb"/><circle cx="13" cy="22" r="3" fill="#2563eb" stroke="none"/><line x1="20" y1="19" x2="42" y2="19" stroke-width="2"/><line x1="20" y1="25" x2="48" y2="25" stroke-opacity="0.5"/>'
+  },
+  {
+    id: 'wf-drawer', cat: 'overlays', name: WIREFRAME_NAMES['wf-drawer'], w: 270, h: 320, text: 'Filter Results\nStatus\nAssignee\nDate Range\nApply Filters',
+    svg: '<rect x="24" y="4" width="30" height="36" rx="3" fill="#fff"/><line x1="24" y1="12" x2="54" y2="12"/><rect x="28" y="16" width="22" height="5" rx="1.5" fill="#f1f5f9"/><rect x="28" y="24" width="22" height="5" rx="1.5" fill="#f1f5f9"/><rect x="28" y="33" width="22" height="4" rx="1.5" fill="#4f46e5" stroke="none"/>'
+  },
+  {
+    id: 'wf-popover', cat: 'overlays', name: WIREFRAME_NAMES['wf-popover'], w: 196, h: 150, text: 'Edit details\nDuplicate\nShare link\n---\nDelete',
+    svg: '<rect x="12" y="5" width="36" height="34" rx="4" fill="#fff"/><rect x="15" y="9" width="30" height="6" rx="2" fill="#e0e7ff" stroke="none"/><line x1="16" y1="20" x2="36" y2="20" stroke-opacity="0.5"/><line x1="16" y1="26" x2="38" y2="26" stroke-opacity="0.5"/><line x1="16" y1="33" x2="30" y2="33" stroke="#dc2626"/>'
+  },
+  {
+    id: 'wf-skeleton', cat: 'content', name: WIREFRAME_NAMES['wf-skeleton'], w: 248, h: 150, text: '',
+    svg: '<rect x="8" y="6" width="44" height="32" rx="4" fill="#fff"/><circle cx="16" cy="14" r="4" fill="#e2e8f0" stroke="none"/><rect x="23" y="11" width="22" height="3" rx="1.5" fill="#e2e8f0" stroke="none"/><rect x="12" y="22" width="36" height="11" rx="2" fill="#e2e8f0" stroke="none"/>'
+  },
+  {
+    id: 'wf-avatargroup', cat: 'content', name: WIREFRAME_NAMES['wf-avatargroup'], w: 164, h: 46, text: 'AR | MC | RP | +4',
+    svg: '<circle cx="16" cy="22" r="7" fill="#e0e7ff" stroke="#fff"/><circle cx="25" cy="22" r="7" fill="#dbeafe" stroke="#fff"/><circle cx="34" cy="22" r="7" fill="#dcfce7" stroke="#fff"/><circle cx="43" cy="22" r="7" fill="#4f46e5" stroke="#fff"/>'
+  },
+  {
+    id: 'wf-carousel', cat: 'content', name: WIREFRAME_NAMES['wf-carousel'], w: 280, h: 168, text: 'Slide 1 of 4',
+    svg: '<rect x="6" y="7" width="48" height="26" rx="3" fill="#e2e8f0"/><path d="m12 20 3-3m-3 3 3 3M48 20l-3-3m3 3-3 3"/><circle cx="24" cy="37" r="1.6" fill="#4f46e5" stroke="none"/><circle cx="30" cy="37" r="1.3" fill="#94a3b8" stroke="none"/><circle cx="36" cy="37" r="1.3" fill="#94a3b8" stroke="none"/>'
+  },
+  {
+    id: 'wf-audio', cat: 'content', name: WIREFRAME_NAMES['wf-audio'], w: 268, h: 58, text: '01:42',
+    svg: '<rect x="4" y="12" width="52" height="20" rx="5" fill="#fff"/><circle cx="13" cy="22" r="5" fill="#4f46e5" stroke="none"/><line x1="23" y1="19" x2="23" y2="25" stroke="#4f46e5" stroke-width="2"/><line x1="28" y1="16" x2="28" y2="28" stroke="#4f46e5" stroke-width="2"/><line x1="33" y1="18" x2="33" y2="26" stroke="#94a3b8" stroke-width="2"/><line x1="38" y1="15" x2="38" y2="29" stroke="#94a3b8" stroke-width="2"/>'
   },
 
   // ---- Mid-Fidelity Navigation (4) ----
@@ -253,7 +302,7 @@ export const WIREFRAMES: WireframeDef[] = [
   },
   {
     id: 'wf-mf-settings', cat: 'mf-forms', fidelity: 'mid', name: WIREFRAME_NAMES['wf-mf-settings'], w: 380, h: 250,
-    text: 'Profile Settings\nSradhanjali Sahu\nsradhanjali@company.com\nEmail notifications\nSave Changes',
+    text: 'Profile Settings\nAlex Rivera\nalex@acme.co\nEmail notifications\nSave Changes',
     svg: '<rect x="6" y="4" width="48" height="36" rx="4" fill="#fff"/><circle cx="15" cy="14" r="4.5" fill="#cbd5e1"/><line x1="23" y1="12" x2="40" y2="12" stroke-width="2"/><line x1="23" y1="17" x2="35" y2="17" stroke-opacity="0.45"/><rect x="11" y="24" width="38" height="5" rx="1.5" fill="#f8fafc"/><rect x="34" y="32" width="15" height="5" rx="1.5" fill="#4f46e5" stroke="none"/>'
   },
   {

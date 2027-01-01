@@ -10,9 +10,10 @@ import {
   type StyleState,
   type ThemeMode,
   type ToolType,
+  type WireframeTheme,
 } from '../types/canvas';
-import { buildTemplate } from '../data/templates';
-import { readPersistedBoard, type PersistedBoard } from './boardStorage';
+import { buildTemplate, type StarterFlow } from '../data/templates';
+import { compactBoardMedia, readPersistedBoard, type PersistedBoard } from './boardStorage';
 import { applyBoardView, readLocalBoard, type BoardView } from './localBoardPersistence';
 import { createIndexedBoardStorage } from './indexedBoardPersistence';
 import { shareElements } from './shareElements';
@@ -54,7 +55,7 @@ function clearRecovery(token: string) {
 function makeJob(intent: SaveIntent, forceDocument = false): SaveJob {
   const state = useBoardStore.getState();
   if (intent.kind === 'document' || forceDocument || !storage.revision) {
-    return { kind: 'document', token: intent.token, board: getBoardDocument(state) };
+    return { kind: 'document', token: intent.token, board: compactBoardMedia(getBoardDocument(state)) };
   }
   return {
     kind: 'view',
@@ -131,6 +132,7 @@ function scheduleSave(kind: SaveIntent['kind'] = 'document') {
 interface BoardStore {
   title: string;
   theme: ThemeMode;
+  wireframeTheme: WireframeTheme;
   canvasFont: HandFontId;
   gridMode: GridMode;
   pageBackground: string | undefined;
@@ -142,6 +144,7 @@ interface BoardStore {
   camera: Camera;
   elements: CanvasElement[];
   selectedIds: string[];
+  croppingElementId: string | null;
   style: StyleState;
   history: CanvasElement[][];
   historyIdx: number;
@@ -155,6 +158,7 @@ interface BoardStore {
 
   setTitle: (title: string) => void;
   setTheme: (theme: ThemeMode) => void;
+  setWireframeTheme: (wireframeTheme: WireframeTheme) => void;
   setCanvasFont: (font: HandFontId) => void;
   setGridMode: (mode: GridMode) => void;
   setPageBackground: (background?: string) => void;
@@ -166,12 +170,13 @@ interface BoardStore {
   setTool: (tool: ToolType) => void;
   setCamera: (cam: Camera, persist?: boolean) => void;
   setSelectedIds: (ids: string[]) => void;
+  setCroppingElementId: (id: string | null) => void;
   updateStyle: (patch: Partial<StyleState>) => void;
   setElements: (els: CanvasElement[], push?: boolean) => void;
   commitHistory: () => void;
   undo: () => void;
   redo: () => void;
-  loadTemplate: (name: 'mobile' | 'tablet' | 'web' | 'ecosystem') => void;
+  loadTemplate: (name: StarterFlow['id']) => void;
   clearBoard: () => void;
   addPage: (name?: string, elements?: CanvasElement[]) => void;
   switchPage: (id: string) => void;
@@ -213,6 +218,7 @@ export function getBoardDocument(s: BoardStore): PersistedBoard {
   return {
     title: s.title,
     theme: s.theme,
+    wireframeTheme: s.wireframeTheme,
     canvasFont: s.canvasFont,
     gridMode: s.gridMode,
     snapToGrid: s.snapToGrid,
@@ -234,6 +240,7 @@ function updateActiveElements(state: BoardStore, elements: CanvasElement[]) {
 export const useBoardStore = create<BoardStore>((set, get) => ({
   title: 'Mobile App Pro',
   theme: 'light',
+  wireframeTheme: 'indigo',
   canvasFont: 'patrick',
   gridMode: 'dots',
   pageBackground: undefined,
@@ -245,6 +252,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
   camera: defaultPage.camera,
   elements: defaultPage.elements,
   selectedIds: [],
+  croppingElementId: null,
   style: {
     stroke: '#0f172a',
     fill: 'transparent',
@@ -270,6 +278,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
 
   setTitle: (title) => { set({ title }); scheduleSave(); },
   setTheme: (theme) => { set({ theme }); scheduleSave(); },
+  setWireframeTheme: (wireframeTheme) => { set({ wireframeTheme }); scheduleSave(); },
   setCanvasFont: (canvasFont) => {
     const family = HAND_FONTS.find((f) => f.id === canvasFont)?.family || HAND_FONTS[0].family;
     set((s) => ({
@@ -305,7 +314,11 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     set({ camera });
     if (persist) scheduleSave('view');
   },
-  setSelectedIds: (selectedIds) => set({ selectedIds }),
+  setSelectedIds: (selectedIds) => set((s) => ({
+    selectedIds,
+    croppingElementId: s.croppingElementId && selectedIds.length === 1 && selectedIds[0] === s.croppingElementId ? s.croppingElementId : null,
+  })),
+  setCroppingElementId: (croppingElementId) => set({ croppingElementId }),
 
   updateStyle: (patch) => {
     const { style, selectedIds, elements } = get();
@@ -553,6 +566,7 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     inactiveHistories.clear();
     set({
       ...board,
+      wireframeTheme: board.wireframeTheme ?? 'indigo',
       elements: activePage.elements,
       camera: activePage.camera,
       pageBackground: activePage.background,
@@ -637,6 +651,7 @@ async function hydrate() {
     hasSavedBoard = true;
     useBoardStore.setState({
       ...board,
+      wireframeTheme: board.wireframeTheme ?? 'indigo',
       camera: page.camera,
       elements: page.elements,
       pageBackground: page.background,

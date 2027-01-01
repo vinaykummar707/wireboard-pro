@@ -1,5 +1,5 @@
 import { makeEl } from '../data/templates';
-import type { CanvasElement, ThemeMode } from '../types/canvas';
+import type { CanvasElement, ThemeMode, WireframeTheme } from '../types/canvas';
 import { getBounds } from './geometry';
 import { drawElement } from './renderer';
 import { drawMidFiWireframe } from './renderMidFiWireframe';
@@ -13,11 +13,17 @@ function tone(node: Element, key: 'fill' | 'stroke') {
 // Keep the actual painted paths and labels, including control points, theme,
 // component-specific strokes, and text positioning. The resulting parts use
 // the same selection, styling, and history operations as other board elements.
-export function ungroupWireframe(el: CanvasElement, theme: ThemeMode, font: string, sketchMode: boolean): CanvasElement[] {
+export function ungroupWireframe(
+  el: CanvasElement,
+  theme: ThemeMode,
+  font: string,
+  sketchMode: boolean,
+  wireframeTheme: WireframeTheme = 'indigo',
+): CanvasElement[] {
   if (el.locked || typeof document === 'undefined') return [];
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) return [];
-  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode), { drawMidFi: drawMidFiWireframe });
+  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode, wireframeTheme), { drawMidFi: drawMidFiWireframe });
   drawElement(context, { ...el, hidden: false }, null, theme, font);
   const { definitions, body } = context.finish();
   const markup = svgTag('svg', { xmlns: 'http://www.w3.org/2000/svg', width: 0, height: 0 }, definitions + svgTag('g', {}, body));

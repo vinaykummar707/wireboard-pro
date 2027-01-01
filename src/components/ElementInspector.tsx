@@ -2,7 +2,10 @@ import {
   IconAlignCenter,
   IconAlignLeft,
   IconAlignRight,
+  IconAppWindow,
   IconArrowDown,
+  IconArrowDownLeft,
+  IconArrowDownRight,
   IconArrowRight,
   IconArrowsExchange,
   IconArrowsHorizontal,
@@ -11,6 +14,9 @@ import {
   IconArrowsMinimize,
   IconArrowsVertical,
   IconArrowUp,
+  IconArrowUpLeft,
+  IconArrowUpRight,
+  IconAspectRatio,
   IconBan,
   IconArrowLeft,
   IconBold,
@@ -32,14 +38,20 @@ import {
   IconDeviceTablet,
   IconDiamond,
   IconDimensions,
+  IconDownload,
   IconDropletHalf2,
   IconDropletOff,
   IconEdit,
   IconFlipHorizontal,
   IconFlipVertical,
+  IconH1,
+  IconH2,
+  IconH3,
+  IconHexagon,
   IconItalic,
   IconLayersOff,
   IconLayersUnion,
+  IconLetterCase,
   IconLetterT,
   IconLayoutAlignBottom,
   IconLayoutAlignCenter,
@@ -52,6 +64,7 @@ import {
   IconLayoutDistributeHorizontal,
   IconLayoutDistributeVertical,
   IconLayoutGrid,
+  IconLayoutNavbar,
   IconLayoutRows,
   IconLineDashed,
   IconLineDotted,
@@ -59,32 +72,53 @@ import {
   IconLinkOff,
   IconLock,
   IconLockOpen,
+  IconMaximize,
+  IconMessage,
+  IconMinimize,
   IconMinus,
   IconNote,
+  IconPaperclip,
+  IconPhoto,
+  IconPilcrow,
   IconPin,
+  IconPlayerPlay,
   IconPlus,
   IconPointFilled,
   IconPower,
+  IconRectangle,
+  IconRectangleVertical,
   IconRotate,
   IconRotateClockwise,
+  IconRoute,
+  IconShadow,
   IconShape,
   IconCode,
   IconExternalLink,
   IconLayoutList,
   IconSlash,
   IconSpace,
+  IconSquare,
+  IconSquareDashed,
+  IconSquareX,
+  IconStar,
   IconSticker,
   IconStrikethrough,
   IconTable,
+  IconTableColumn,
+  IconTableRow,
+  IconTextCaption,
+  IconTriangle,
   IconUnderline,
   IconTextDecrease,
   IconTextIncrease,
   IconTrash,
   IconTypography,
+  IconUpload,
   IconVectorSpline,
   IconWand,
   IconWriting,
 } from '@tabler/icons-react';
+import { copyImageToClipboard, createGenericEmbedMeta, downloadImageSrc, parseEmbedUrl } from '../utils/imageProcessing';
 import { memo, useState, type RefObject } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import type { CanvasStageHandle } from './CanvasStage';
@@ -92,6 +126,7 @@ import { useBoardStore } from '../store/useBoardStore';
 import { normalizeHex, SOFT_AUTUMN_COLORS, WIREFRAME_CORE_COLORS } from '../theme/tokens';
 import { makeEl } from '../data/templates';
 import { CODE_LANGUAGES, createDefaultTableData, STAMP_PRESETS, STICKY_COLORS, STICKY_VARIANTS, tableDataToText } from '../data/notes';
+import { getStickerDataUri, STICKER_CATEGORIES, type StickerCategory } from '../data/stickers';
 import { getBounds, isEditableText, LABELED_SHAPE_TYPES, NOTE_ELEMENT_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, cloneLayoutDraft, detachFromFrame, duplicateIntoBoard, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, enforceFrameZOrder, fitFrameToChildren, getDescendantIds, reorderChildInFrame, unwrapFrame } from '../utils/autoLayout';
@@ -110,6 +145,9 @@ import {
   type VerticalAlign,
   type FrameAutoLayout,
   type HandFontId,
+  type ImageFilter,
+  type ImageFit,
+  type ImageMask,
   type StickyVariant,
   type StrokeStyle,
   type SwimlaneOrientation,
@@ -325,10 +363,11 @@ interface ElementInspectorProps {
   divider: string;
   removeElements: (ids: Set<string>) => number;
   notify: (message: string) => void;
+  onReplaceImage?: (elementId: string) => void;
 }
 
 export const ElementInspector = memo(function ElementInspector({
-  stageRef, isDark, island, activePill, hoverItem, divider, removeElements, notify,
+  stageRef, isDark, island, activePill, hoverItem, divider, removeElements, notify, onReplaceImage,
 }: ElementInspectorProps) {
   const store = useBoardStore(useShallow((state) => ({
     selectedIds: state.selectedIds,
@@ -353,6 +392,7 @@ export const ElementInspector = memo(function ElementInspector({
   }));
   const [aspectLock, setAspectLock] = useState(false);
   const [recentColors, setRecentColors] = useState<string[]>(() => loadRecentColors());
+  const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const pageColors = useBoardStore(useShallow((state) => {
     const out: string[] = [];
     const seen = new Set<string>();
@@ -403,7 +443,7 @@ export const ElementInspector = memo(function ElementInspector({
         const idx = current.elements.indexOf(target);
         if (current.activePageId !== pageId || idx === -1) return;
         const font = HAND_FONTS.find((item) => item.id === current.canvasFont)?.family ?? HAND_FONTS[0].family;
-        const children = ungroupWireframe(target, current.theme, font, current.sketchMode);
+        const children = ungroupWireframe(target, current.theme, font, current.sketchMode, current.wireframeTheme);
         if (!children.length) return;
         const next = [...current.elements.slice(0, idx), ...children, ...current.elements.slice(idx + 1)];
         current.setElements(next, true);
@@ -578,17 +618,17 @@ export const ElementInspector = memo(function ElementInspector({
   const isDefaultIdle = selectedElsForGrp.length === 0 && ['select', 'hand', 'image'].includes(store.tool);
   const types = selectedElsForGrp.length ? selectedElsForGrp.map((item) => item.type) : [store.tool];
   const allTypes = (test: (type: string) => boolean) => types.every(test);
-  const canStyle = !isToolOnlyUtility && (isDefaultIdle || allTypes((type) => type !== 'image'));
-  const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text'].includes(type)));
+  const canStyle = !isToolOnlyUtility;
+  const canFill = isDefaultIdle || (canStyle && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'text', 'image'].includes(type)));
   const canRoute = isDefaultIdle || allTypes((type) => type === 'line' || type === 'arrow');
   const canArrow = isDefaultIdle || canRoute || allTypes((type) => type === 'pen' || type === 'pen-arrow');
-  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'diamond', 'triangle', 'hexagon', 'parallelogram', 'placeholder', 'callout', 'frame', 'sticky', 'icon', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
+  const canRound = isDefaultIdle || allTypes((type) => ['rect', 'diamond', 'triangle', 'hexagon', 'parallelogram', 'placeholder', 'callout', 'frame', 'sticky', 'icon', 'swimlane', 'table', 'stamp', 'image', 'embed', ...(NOTE_ELEMENT_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
   const canText = isDefaultIdle || allTypes((type) => ['text', 'sticky', 'callout', 'frame', 'arrow', 'line', 'pin', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[]), ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
   const canOpacity = !isToolOnlyUtility && (isDefaultIdle || canStyle || selectedIds.length > 0);
   const canMeasure = Boolean(selectedEl && !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'pin'].includes(selectedEl.type));
   const isTextOnlySelection = types.length > 0 && allTypes((type) => type === 'text');
   const isStickySelection = (selectedElsForGrp.length === 0 && store.tool === 'sticky') || (selectedElsForGrp.length > 0 && allTypes((type) => type === 'sticky'));
-  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[]), ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type));
+  const canIndependentTextColor = selectedElsForGrp.length > 0 && allTypes((type) => ['sticky', 'callout', 'frame', 'arrow', 'line', 'pin', 'swimlane', 'table', 'stamp', ...(NOTE_ELEMENT_TYPES as readonly string[]), ...(LABELED_SHAPE_TYPES as readonly string[])].includes(type) || type.startsWith('wf-'));
   const canTransform = selectedElsForGrp.length > 0 && allTypes((type) => !['line', 'arrow', 'pen', 'pen-arrow', 'highlighter', 'frame', 'swimlane', 'table'].includes(type));
   const canSwapShape = selectedElsForGrp.length > 0 && allTypes((type) => (SWAPPABLE_SHAPE_TYPES as readonly string[]).includes(type));
   const isCalloutSelection = selectedElsForGrp.length > 0 && allTypes((type) => type === 'callout');
@@ -1001,11 +1041,11 @@ export const ElementInspector = memo(function ElementInspector({
             {/* Hierarchy Style Presets */}
             <div className="grid grid-cols-5 gap-1">
               {([
-                { label: 'H1', sz: 36, wt: 'bold' as const },
-                { label: 'H2', sz: 24, wt: 'bold' as const },
-                { label: 'H3', sz: 18, wt: 'bold' as const },
-                { label: 'Body', sz: 14, wt: 'normal' as const },
-                { label: 'Cap', sz: 12, wt: 'normal' as const },
+                { label: 'Heading 1', sz: 36, wt: 'bold' as const, icon: <IconH1 size={16} stroke={2} /> },
+                { label: 'Heading 2', sz: 24, wt: 'bold' as const, icon: <IconH2 size={16} stroke={2} /> },
+                { label: 'Heading 3', sz: 18, wt: 'bold' as const, icon: <IconH3 size={16} stroke={2} /> },
+                { label: 'Body', sz: 14, wt: 'normal' as const, icon: <IconPilcrow size={15} stroke={2} /> },
+                { label: 'Caption', sz: 12, wt: 'normal' as const, icon: <IconLetterCase size={15} stroke={2} /> },
               ]).map((p) => (
                 <AriaToggle
                   key={p.label}
@@ -1013,9 +1053,9 @@ export const ElementInspector = memo(function ElementInspector({
                   onChange={() => store.updateStyle({ fontSize: p.sz, fontWeight: p.wt })}
                   title={`${p.label} (${p.sz}px)`}
                   aria-label={`${p.label} ${p.sz}px`}
-                  className={`h-8 rounded-lg font-semibold ${curFontSize === p.sz && curFontWeight === p.wt ? activePill : hoverItem}`}
+                  className={`h-8 rounded-lg ${curFontSize === p.sz && curFontWeight === p.wt ? activePill : hoverItem}`}
                 >
-                  {p.label}
+                  {p.icon}
                 </AriaToggle>
               ))}
             </div>
@@ -1100,9 +1140,9 @@ export const ElementInspector = memo(function ElementInspector({
               </div>
               <div className="flex items-center gap-1">
                 {([
-                  { v: 1.15, l: 'Tight' },
-                  { v: 1.35, l: 'Normal' },
-                  { v: 1.6, l: 'Loose' },
+                  { v: 1.15, l: 'Tight', ys: [4.5, 8, 11.5] },
+                  { v: 1.35, l: 'Normal', ys: [3.2, 8, 12.8] },
+                  { v: 1.6, l: 'Loose', ys: [2, 8, 14] },
                 ]).map((lh) => (
                   <AriaToggle
                     key={lh.l}
@@ -1110,9 +1150,11 @@ export const ElementInspector = memo(function ElementInspector({
                     onChange={() => store.updateStyle({ lineHeight: lh.v })}
                     title={`Line height: ${lh.l} (${lh.v})`}
                     aria-label={`Line height ${lh.l}`}
-                    className={`h-7 rounded-lg px-1.5 text-[10px] font-semibold ${Math.abs(curLineHeight - lh.v) < 0.08 ? activePill : hoverItem}`}
+                    className={`h-7 w-7 rounded-lg ${Math.abs(curLineHeight - lh.v) < 0.08 ? activePill : hoverItem}`}
                   >
-                    {lh.l}
+                    <svg width={15} height={15} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" aria-hidden="true">
+                      {lh.ys.map((y) => <line key={y} x1={2.5} y1={y} x2={13.5} y2={y} />)}
+                    </svg>
                   </AriaToggle>
                 ))}
               </div>
@@ -1312,10 +1354,10 @@ export const ElementInspector = memo(function ElementInspector({
                 <span className="font-semibold opacity-70">Callout Tail</span>
                 <div className="grid grid-cols-4 gap-1">
                   {([
-                    { id: 'bl' as CalloutTail, label: 'Bottom Left', glyph: '↙' },
-                    { id: 'br' as CalloutTail, label: 'Bottom Right', glyph: '↘' },
-                    { id: 'tl' as CalloutTail, label: 'Top Left', glyph: '↖' },
-                    { id: 'tr' as CalloutTail, label: 'Top Right', glyph: '↗' },
+                    { id: 'bl' as CalloutTail, label: 'Bottom Left', icon: <IconArrowDownLeft size={16} stroke={2} /> },
+                    { id: 'br' as CalloutTail, label: 'Bottom Right', icon: <IconArrowDownRight size={16} stroke={2} /> },
+                    { id: 'tl' as CalloutTail, label: 'Top Left', icon: <IconArrowUpLeft size={16} stroke={2} /> },
+                    { id: 'tr' as CalloutTail, label: 'Top Right', icon: <IconArrowUpRight size={16} stroke={2} /> },
                   ]).map((t) => (
                     <AriaToggle
                       key={t.id}
@@ -1323,9 +1365,9 @@ export const ElementInspector = memo(function ElementInspector({
                       onChange={() => store.updateStyle({ calloutTail: t.id })}
                       title={t.label}
                       aria-label={t.label}
-                      className={`h-8 rounded-lg text-sm font-bold ${curCalloutTail === t.id ? activePill : hoverItem}`}
+                      className={`h-8 rounded-lg ${curCalloutTail === t.id ? activePill : hoverItem}`}
                     >
-                      {t.glyph}
+                      {t.icon}
                     </AriaToggle>
                   ))}
                 </div>
@@ -1338,15 +1380,23 @@ export const ElementInspector = memo(function ElementInspector({
                 <span className="font-semibold opacity-70">Swap Shape</span>
                 <div className="grid grid-cols-3 gap-1">
                   {([
-                    { id: 'rect', label: 'Rect' },
-                    { id: 'ellipse', label: 'Ellipse' },
-                    { id: 'diamond', label: 'Diamond' },
-                    { id: 'triangle', label: 'Triangle' },
-                    { id: 'star', label: 'Star' },
-                    { id: 'hexagon', label: 'Hexagon' },
-                    { id: 'parallelogram', label: 'Flow I/O' },
-                    { id: 'callout', label: 'Callout' },
-                    { id: 'placeholder', label: 'X-Box' },
+                    { id: 'rect', label: 'Rect', icon: <IconSquare size={15} stroke={2} /> },
+                    { id: 'ellipse', label: 'Ellipse', icon: <IconCircle size={15} stroke={2} /> },
+                    { id: 'diamond', label: 'Diamond', icon: <IconDiamond size={15} stroke={2} /> },
+                    { id: 'triangle', label: 'Triangle', icon: <IconTriangle size={15} stroke={2} /> },
+                    { id: 'star', label: 'Star', icon: <IconStar size={15} stroke={2} /> },
+                    { id: 'hexagon', label: 'Hexagon', icon: <IconHexagon size={15} stroke={2} /> },
+                    {
+                      id: 'parallelogram',
+                      label: 'Flow I/O',
+                      icon: (
+                        <svg width={15} height={15} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          <polygon points="6 6 21 6 18 18 3 18" />
+                        </svg>
+                      ),
+                    },
+                    { id: 'callout', label: 'Callout', icon: <IconMessage size={15} stroke={2} /> },
+                    { id: 'placeholder', label: 'X-Box', icon: <IconSquareX size={15} stroke={2} /> },
                   ]).map((sh) => (
                     <AriaToggle
                       key={sh.id}
@@ -1360,9 +1410,10 @@ export const ElementInspector = memo(function ElementInspector({
                       }}
                       title={`Convert to ${sh.label}`}
                       aria-label={`Convert to ${sh.label}`}
-                      className={`h-7 rounded-lg text-[10px] font-semibold ${selectedEl?.type === sh.id ? activePill : hoverItem}`}
+                      className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${selectedEl?.type === sh.id ? activePill : hoverItem}`}
                     >
-                      {sh.label}
+                      {sh.icon}
+                      <span>{sh.label}</span>
                     </AriaToggle>
                   ))}
                 </div>
@@ -1386,21 +1437,32 @@ export const ElementInspector = memo(function ElementInspector({
             <div className="flex flex-col gap-1.5">
               <span className="font-semibold opacity-70">Sticky Style</span>
               <div className="grid grid-cols-3 gap-1.5">
-                {STICKY_VARIANTS.map((v) => (
-                  <AriaToggle
-                    key={v.id}
-                    isSelected={curStickyVariant === v.id}
-                    onChange={() => store.updateStyle({
-                      stickyVariant: v.id,
-                      radius: v.id === 'taped' || v.id === 'pinned' ? 4 : v.id === 'minimal' ? 12 : 10,
-                    })}
-                    title={`${v.label} — ${v.desc}`}
-                    aria-label={v.label}
-                    className={`h-9 flex-col rounded-xl px-1.5 text-[10px] font-semibold ${curStickyVariant === v.id ? activePill : hoverItem}`}
-                  >
-                    <span>{v.label}</span>
-                  </AriaToggle>
-                ))}
+                {STICKY_VARIANTS.map((v) => {
+                  const iconMap: Record<StickyVariant, React.ReactNode> = {
+                    classic: <IconNote size={15} stroke={2} />,
+                    taped: <IconPaperclip size={15} stroke={2} />,
+                    pinned: <IconPin size={15} stroke={2} />,
+                    lined: <IconLayoutList size={15} stroke={2} />,
+                    minimal: <IconLayoutNavbar size={15} stroke={2} />,
+                    outline: <IconSquareDashed size={15} stroke={2} />,
+                  };
+                  return (
+                    <AriaToggle
+                      key={v.id}
+                      isSelected={curStickyVariant === v.id}
+                      onChange={() => store.updateStyle({
+                        stickyVariant: v.id,
+                        radius: v.id === 'taped' || v.id === 'pinned' ? 4 : v.id === 'minimal' ? 12 : 10,
+                      })}
+                      title={`${v.label} — ${v.desc}`}
+                      aria-label={v.label}
+                      className={`h-11 flex-col gap-0.5 rounded-xl px-1 text-[10px] font-semibold ${curStickyVariant === v.id ? activePill : hoverItem}`}
+                    >
+                      {iconMap[v.id]}
+                      <span className="truncate max-w-full">{v.label}</span>
+                    </AriaToggle>
+                  );
+                })}
               </div>
             </div>
 
@@ -1429,9 +1491,9 @@ export const ElementInspector = memo(function ElementInspector({
                 <span className="font-semibold opacity-70">Shape Size</span>
                 <div className="grid grid-cols-3 gap-1.5">
                   {([
-                    { l: 'Square', w: 184, h: 184 },
-                    { l: 'Wide', w: 248, h: 148 },
-                    { l: 'Tall', w: 164, h: 224 },
+                    { l: 'Square', w: 184, h: 184, icon: <IconSquare size={15} stroke={2} /> },
+                    { l: 'Wide', w: 248, h: 148, icon: <IconRectangle size={15} stroke={2} /> },
+                    { l: 'Tall', w: 164, h: 224, icon: <IconRectangleVertical size={15} stroke={2} /> },
                   ]).map((sz) => (
                     <AriaButton
                       key={sz.l}
@@ -1444,9 +1506,10 @@ export const ElementInspector = memo(function ElementInspector({
                         store.setElements(next, true);
                       }}
                       title={`${sz.l} (${sz.w}×${sz.h})`}
-                      className={`h-8 rounded-lg text-[10px] font-semibold ${selectedEl?.w === sz.w && selectedEl?.h === sz.h ? activePill : hoverItem}`}
+                      className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${selectedEl?.w === sz.w && selectedEl?.h === sz.h ? activePill : hoverItem}`}
                     >
-                      {sz.l}
+                      {sz.icon}
+                      <span>{sz.l}</span>
                     </AriaButton>
                   ))}
                 </div>
@@ -1536,9 +1599,10 @@ export const ElementInspector = memo(function ElementInspector({
                         close();
                       }}
                       title="Resize frame tightly around its contents"
-                      className={`h-8 flex-1 rounded-lg px-2 text-[11px] font-semibold ${hoverItem}`}
+                      className={`h-8 flex-1 gap-1.5 rounded-lg px-2 text-[11px] font-semibold ${hoverItem}`}
                     >
-                      Fit to Content
+                      <IconArrowsMinimize size={14} stroke={2} />
+                      <span>Fit Content</span>
                     </AriaButton>
                     <AriaButton
                       onPress={() => {
@@ -1550,9 +1614,10 @@ export const ElementInspector = memo(function ElementInspector({
                         close();
                       }}
                       title="Remove frame shell and keep children on canvas"
-                      className={`h-8 rounded-lg px-2 text-[11px] font-semibold text-rose-500 ${hoverItem}`}
+                      className={`h-8 gap-1.5 rounded-lg px-2 text-[11px] font-semibold text-rose-500 ${hoverItem}`}
                     >
-                      Unwrap
+                      <IconLayersOff size={14} stroke={2} />
+                      <span>Unwrap</span>
                     </AriaButton>
                   </div>
                 )}
@@ -1707,18 +1772,20 @@ export const ElementInspector = memo(function ElementInspector({
                   onChange={() => commitTable({ rows: normalizedRows, headerRow: !headerRow, headerCol })}
                   title="Toggle header row shading"
                   aria-label="Header row"
-                  className={`h-8 rounded-lg text-[10px] font-semibold ${headerRow ? activePill : hoverItem}`}
+                  className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${headerRow ? activePill : hoverItem}`}
                 >
-                  Header Row
+                  <IconTableRow size={14} stroke={2} />
+                  <span>Header Row</span>
                 </AriaToggle>
                 <AriaToggle
                   isSelected={headerCol}
                   onChange={() => commitTable({ rows: normalizedRows, headerRow, headerCol: !headerCol })}
                   title="Toggle header column shading"
                   aria-label="Header column"
-                  className={`h-8 rounded-lg text-[10px] font-semibold ${headerCol ? activePill : hoverItem}`}
+                  className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${headerCol ? activePill : hoverItem}`}
                 >
-                  Header Col
+                  <IconTableColumn size={14} stroke={2} />
+                  <span>Header Col</span>
                 </AriaToggle>
               </div>
 
@@ -1726,9 +1793,9 @@ export const ElementInspector = memo(function ElementInspector({
                 <span className="font-semibold opacity-70">Presets</span>
                 <div className="grid grid-cols-3 gap-1">
                   {([
-                    { id: 'basic' as const, label: '3×3 Grid' },
-                    { id: 'matrix' as const, label: 'Matrix' },
-                    { id: 'journey' as const, label: 'Journey' },
+                    { id: 'basic' as const, label: '3×3 Grid', icon: <IconTable size={15} stroke={2} /> },
+                    { id: 'matrix' as const, label: 'Matrix', icon: <IconLayoutGrid size={15} stroke={2} /> },
+                    { id: 'journey' as const, label: 'Journey', icon: <IconRoute size={15} stroke={2} /> },
                   ]).map((p) => (
                     <AriaButton
                       key={p.id}
@@ -1737,9 +1804,10 @@ export const ElementInspector = memo(function ElementInspector({
                         commitTable(presetData, presetData.rows[0].length * 105, presetData.rows.length * 42);
                       }}
                       title={`Apply ${p.label} preset`}
-                      className={`h-8 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                      className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${hoverItem}`}
                     >
-                      {p.label}
+                      {p.icon}
+                      <span>{p.label}</span>
                     </AriaButton>
                   ))}
                 </div>
@@ -1963,46 +2031,363 @@ export const ElementInspector = memo(function ElementInspector({
         );
       })()}
 
-      {/* Quick-Review Stamp Switcher */}
+      {/* Illustrated Sticker Switcher */}
       {selectedEl?.type === 'stamp' && (
         <AriaPopover
           isDark={isDark}
-          title="Change Stamp"
-          aria-label="Change stamp"
+          title="Change Sticker"
+          aria-label="Change sticker"
           triggerClassName={iconBtn}
-          popoverClassName="w-64 p-3"
+          popoverClassName="w-[272px] p-2.5"
           trigger={<IconSticker size={20} stroke={2} />}
         >
-          {(close) => (
-            <div className="flex flex-col gap-2 text-[11px]">
-              <span className="font-semibold opacity-70">Quick-Review Stamp</span>
-              <div className="grid grid-cols-2 gap-1.5">
-                {STAMP_PRESETS.map((st) => (
-                  <AriaButton
-                    key={st.id}
-                    onPress={() => {
-                      store.setElements(
-                        useBoardStore.getState().elements.map((el) =>
-                          el.id === selectedEl.id && !el.locked
-                            ? { ...el, stampKind: st.id, text: st.text, fill: st.fill, w: st.w, h: st.h }
-                            : el,
-                        ),
-                        true,
-                      );
-                      close();
-                    }}
-                    title={st.name}
-                    className={`h-8 justify-start gap-2 rounded-lg px-2 text-[10px] font-semibold ${selectedEl.stampKind === st.id ? activePill : hoverItem}`}
-                  >
-                    <span className="h-3 w-3 shrink-0 rounded-full" style={{ backgroundColor: st.fill }} />
-                    <span className="truncate">{st.name}</span>
-                  </AriaButton>
-                ))}
+          {(close) => {
+            const visibleStickers = stickerCat === 'all'
+              ? STAMP_PRESETS
+              : STAMP_PRESETS.filter((st) => st.category === stickerCat);
+            return (
+              <div className="flex flex-col gap-2">
+                <div className="flex items-center gap-1 overflow-x-auto no-scrollbar pb-0.5" role="tablist" aria-label="Sticker categories">
+                  {STICKER_CATEGORIES.map((cat) => {
+                    const selected = stickerCat === cat.id;
+                    return (
+                      <button
+                        key={cat.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={selected}
+                        onClick={() => setStickerCat(cat.id)}
+                        className={`shrink-0 cursor-pointer rounded-lg px-2 py-1 text-[10px] font-semibold transition ${
+                          selected
+                            ? activePill
+                            : isDark
+                              ? 'text-slate-300 hover:bg-[#2e2d39]'
+                              : 'text-slate-600 hover:bg-[#f1f0ff]'
+                        }`}
+                      >
+                        {cat.label}
+                      </button>
+                    );
+                  })}
+                </div>
+                <div className="grid max-h-[240px] grid-cols-4 gap-1.5 overflow-y-auto pr-0.5" role="group" aria-label="Stickers">
+                  {visibleStickers.map((st) => (
+                    <AriaButton
+                      key={st.id}
+                      onPress={() => {
+                        store.setElements(
+                          useBoardStore.getState().elements.map((el) =>
+                            el.id === selectedEl.id && !el.locked
+                              ? { ...el, stampKind: st.id, text: st.text, fill: st.fill, w: st.w, h: st.h }
+                              : el,
+                          ),
+                          true,
+                        );
+                        close();
+                      }}
+                      title={st.name}
+                      aria-label={st.name}
+                      className={`h-13 rounded-xl border p-1 ${selectedEl.stampKind === st.id ? 'border-[#6965db] bg-[#6965db]/15 ring-1 ring-[#6965db]/40' : isDark ? 'border-[#34343f] hover:bg-[#2e2d39]' : 'border-[#e6e6ef] hover:bg-[#f1f0ff]'}`}
+                    >
+                      <img src={getStickerDataUri(st.id)} alt={st.name} draggable={false} className="h-10 w-10 object-contain" />
+                    </AriaButton>
+                  ))}
+                </div>
               </div>
-            </div>
-          )}
+            );
+          }}
         </AriaPopover>
       )}
+
+      {/* Image Inspector Controls */}
+      {selectedEl?.type === 'image' && (() => {
+        const imgFit: ImageFit = selectedEl.imageFit || 'cover';
+        const imgMask: ImageMask = selectedEl.imageMask || 'none';
+        const imgFilter: ImageFilter = selectedEl.imageFilter || 'none';
+        const updateImg = (patch: Partial<CanvasElement>, commit = true) => {
+          const cur = useBoardStore.getState();
+          const next = cur.elements.map((el) => (el.id === selectedEl.id && !el.locked ? { ...el, ...patch } : el));
+          syncBoundConnectors(next);
+          store.setElements(next, commit);
+        };
+        return (
+          <>
+            <AriaButton
+              onPress={() => onReplaceImage?.(selectedEl.id)}
+              isDisabled={Boolean(selectedEl.locked)}
+              title="Replace Image"
+              aria-label="Replace image"
+              className={iconBtn}
+            >
+              <IconUpload size={19} stroke={2} />
+            </AriaButton>
+            <AriaButton
+              onPress={() => useBoardStore.getState().setCroppingElementId(selectedEl.id)}
+              isDisabled={Boolean(selectedEl.locked)}
+              title="Crop Image (Double-click)"
+              aria-label="Crop image"
+              className={iconBtn}
+            >
+              <IconCrop size={19} stroke={2} />
+            </AriaButton>
+            <AriaPopover
+              isDark={isDark}
+              title="Image Style, Frame & Export"
+              aria-label="Image options"
+              triggerClassName={iconBtn}
+              popoverClassName="w-68 p-3"
+              trigger={<IconPhoto size={20} stroke={2} />}
+            >
+              <div className="flex flex-col gap-2.5 text-[11px]">
+                <div className="flex flex-col gap-1">
+                  <span className="font-semibold opacity-70">Fit Mode</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { id: 'cover' as ImageFit, label: 'Cover', icon: <IconMaximize size={15} stroke={2} /> },
+                      { id: 'contain' as ImageFit, label: 'Contain', icon: <IconMinimize size={15} stroke={2} /> },
+                      { id: 'fill' as ImageFit, label: 'Stretch', icon: <IconArrowsMaximize size={15} stroke={2} /> },
+                    ]).map((opt) => (
+                      <AriaToggle
+                        key={opt.id}
+                        isSelected={imgFit === opt.id}
+                        onChange={() => updateImg({ imageFit: opt.id })}
+                        title={`Fit: ${opt.label}`}
+                        aria-label={`Fit ${opt.label}`}
+                        className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${imgFit === opt.id ? activePill : hoverItem}`}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </AriaToggle>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1 border-t border-current/10 pt-2">
+                  <span className="font-semibold opacity-70">Frame / Mask</span>
+                  <div className="grid grid-cols-4 gap-1">
+                    {([
+                      { id: 'none' as ImageMask, label: 'None', icon: <IconSquare size={15} stroke={2} /> },
+                      { id: 'circle' as ImageMask, label: 'Circle', icon: <IconCircle size={15} stroke={2} /> },
+                      { id: 'browser' as ImageMask, label: 'Browser', icon: <IconAppWindow size={15} stroke={2} /> },
+                      { id: 'phone' as ImageMask, label: 'Phone', icon: <IconDeviceMobile size={15} stroke={2} /> },
+                    ]).map((opt) => (
+                      <AriaToggle
+                        key={opt.id}
+                        isSelected={imgMask === opt.id}
+                        onChange={() => updateImg({ imageMask: opt.id })}
+                        title={`Mask: ${opt.label}`}
+                        aria-label={`Mask ${opt.label}`}
+                        className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${imgMask === opt.id ? activePill : hoverItem}`}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </AriaToggle>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex flex-col gap-1 border-t border-current/10 pt-2">
+                  <span className="font-semibold opacity-70">Wireframe Tone</span>
+                  <div className="grid grid-cols-3 gap-1">
+                    {([
+                      { id: 'none' as ImageFilter, label: 'Original', icon: <IconPhoto size={15} stroke={2} /> },
+                      { id: 'grayscale' as ImageFilter, label: 'Grayscale', icon: <IconCircleHalf2 size={15} stroke={2} /> },
+                      { id: 'muted' as ImageFilter, label: 'Muted', icon: <IconDropletHalf2 size={15} stroke={2} /> },
+                    ]).map((opt) => (
+                      <AriaToggle
+                        key={opt.id}
+                        isSelected={imgFilter === opt.id}
+                        onChange={() => updateImg({ imageFilter: opt.id })}
+                        title={opt.label}
+                        aria-label={opt.label}
+                        className={`h-11 flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${imgFilter === opt.id ? activePill : hoverItem}`}
+                      >
+                        {opt.icon}
+                        <span>{opt.label}</span>
+                      </AriaToggle>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-1.5 border-t border-current/10 pt-2">
+                  <AriaToggle
+                    isSelected={Boolean(selectedEl.imageShadow)}
+                    onChange={() => updateImg({ imageShadow: !selectedEl.imageShadow })}
+                    title="Toggle drop shadow"
+                    aria-label="Drop shadow"
+                    className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${selectedEl.imageShadow ? activePill : hoverItem}`}
+                  >
+                    <IconShadow size={14} stroke={2} />
+                    <span>Shadow</span>
+                  </AriaToggle>
+                  <AriaToggle
+                    isSelected={Boolean(selectedEl.imageCaption)}
+                    onChange={() => updateImg({ imageCaption: !selectedEl.imageCaption })}
+                    title="Toggle caption below image"
+                    aria-label="Image caption"
+                    className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${selectedEl.imageCaption ? activePill : hoverItem}`}
+                  >
+                    <IconTextCaption size={14} stroke={2} />
+                    <span>Caption</span>
+                  </AriaToggle>
+                </div>
+
+                {selectedEl.imageCaption && (
+                  <input
+                    type="text"
+                    placeholder="Image caption..."
+                    aria-label="Image caption text"
+                    value={selectedEl.text || ''}
+                    onChange={(e) => updateImg({ text: e.target.value }, false)}
+                    onBlur={() => store.commitHistory()}
+                    className={`h-8 w-full rounded-lg border px-2.5 text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'}`}
+                  />
+                )}
+
+                {selectedEl.imageNaturalWidth && selectedEl.imageNaturalHeight && (
+                  <div className="grid grid-cols-2 gap-1.5 border-t border-current/10 pt-2">
+                    <AriaButton
+                      onPress={() => {
+                        const ratio = selectedEl.imageNaturalWidth! / Math.max(1, selectedEl.imageNaturalHeight!);
+                        updateImg({ h: Math.max(24, Math.round(selectedEl.w / ratio)), imageCrop: undefined });
+                      }}
+                      title="Reset to natural aspect ratio"
+                      className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                    >
+                      <IconAspectRatio size={14} stroke={2} />
+                      <span>Reset Ratio</span>
+                    </AriaButton>
+                    <AriaButton
+                      onPress={() => updateImg({ w: selectedEl.imageNaturalWidth!, h: selectedEl.imageNaturalHeight!, imageCrop: undefined })}
+                      title={`Original size (${selectedEl.imageNaturalWidth}×${selectedEl.imageNaturalHeight})`}
+                      className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                    >
+                      <IconDimensions size={14} stroke={2} />
+                      <span>1:1</span>
+                    </AriaButton>
+                  </div>
+                )}
+
+                {selectedEl.imageSrc && (
+                  <div className="grid grid-cols-2 gap-1.5 border-t border-current/10 pt-2">
+                    <AriaButton
+                      onPress={async () => {
+                        const ok = await copyImageToClipboard(selectedEl.imageSrc!);
+                        notify(ok ? 'Image copied to clipboard' : 'Could not copy image');
+                      }}
+                      title="Copy image to clipboard"
+                      className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                    >
+                      <IconCopy size={14} stroke={2} />
+                      <span>Copy</span>
+                    </AriaButton>
+                    <AriaButton
+                      onPress={() => downloadImageSrc(selectedEl.imageSrc!, selectedEl.text || 'image')}
+                      title="Download image file"
+                      className={`h-8 gap-1.5 rounded-lg text-[10px] font-semibold ${hoverItem}`}
+                    >
+                      <IconDownload size={14} stroke={2} />
+                      <span>Download</span>
+                    </AriaButton>
+                  </div>
+                )}
+              </div>
+            </AriaPopover>
+          </>
+        );
+      })()}
+
+      {/* Video / Prototype Embed Card Controls */}
+      {selectedEl?.type === 'embed' && (() => {
+        const rawUrl = (selectedEl.linkUrl || '').trim();
+        const openEmbedLink = () => {
+          if (!rawUrl) { notify('Add an embed URL first'); return; }
+          const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+          try {
+            const parsed = new URL(normalized);
+            if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+              window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+            }
+          } catch {
+            notify('Invalid URL');
+          }
+        };
+        const updateEmbed = (patch: Partial<CanvasElement>, commit = false) => {
+          store.setElements(
+            useBoardStore.getState().elements.map((el) => (el.id === selectedEl.id && !el.locked ? { ...el, ...patch } : el)),
+            commit,
+          );
+        };
+        return (
+          <>
+            <AriaPopover
+              isDark={isDark}
+              title="Edit Embed Card"
+              aria-label="Edit embed card"
+              triggerClassName={iconBtn}
+              popoverClassName="w-72 p-3"
+              trigger={<IconPlayerPlay size={20} stroke={2} />}
+            >
+              {(close) => (
+                <div className="flex flex-col gap-2 text-[11px]">
+                  <span className="font-semibold opacity-70">Embed URL (YouTube, Loom, Vimeo, Figma)</span>
+                  <input
+                    type="url"
+                    placeholder="https://youtu.be/..."
+                    aria-label="Embed URL"
+                    value={selectedEl.linkUrl || ''}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      const meta = parseEmbedUrl(val) ?? createGenericEmbedMeta(val);
+                      updateEmbed({
+                        linkUrl: val,
+                        ...(meta ? { embedProvider: meta.provider, imageSrc: meta.thumbnailUrl ?? selectedEl.imageSrc } : {}),
+                      }, false);
+                    }}
+                    onBlur={() => store.commitHistory()}
+                    className={`h-8 w-full rounded-lg border px-2.5 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'}`}
+                  />
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <input
+                      type="text"
+                      placeholder="Title"
+                      aria-label="Embed title"
+                      value={selectedEl.text || ''}
+                      onChange={(e) => updateEmbed({ text: e.target.value }, false)}
+                      onBlur={() => store.commitHistory()}
+                      className={`col-span-2 h-8 rounded-lg border px-2.5 text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'}`}
+                    />
+                    <input
+                      type="text"
+                      placeholder="2:45"
+                      aria-label="Duration badge"
+                      value={selectedEl.embedDuration || ''}
+                      onChange={(e) => updateEmbed({ embedDuration: e.target.value }, false)}
+                      onBlur={() => store.commitHistory()}
+                      className={`h-8 rounded-lg border px-2 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d] text-slate-100' : 'border-[#e6e6ef] bg-[#f7f7fb] text-slate-900'}`}
+                    />
+                  </div>
+                  <AriaButton
+                    onPress={() => { openEmbedLink(); close(); }}
+                    className={`h-8 w-full gap-1.5 rounded-lg text-[11px] font-semibold ${activePill}`}
+                  >
+                    <IconExternalLink size={14} stroke={2} />
+                    <span>Open Embed Link</span>
+                  </AriaButton>
+                </div>
+              )}
+            </AriaPopover>
+            <AriaButton
+              onPress={openEmbedLink}
+              title={rawUrl ? `Open ${rawUrl}` : 'Open Embed Link'}
+              aria-label="Open embed link in new tab"
+              className={iconBtn}
+            >
+              <IconExternalLink size={20} stroke={2} />
+            </AriaButton>
+          </>
+        );
+      })()}
 
       {selectedIds.length > 0 && <div className={`mx-1 h-6 w-px shrink-0 ${divider}`} />}
 
@@ -2255,11 +2640,11 @@ export const ElementInspector = memo(function ElementInspector({
                           true,
                         );
                       }}
-                      title="Clip overflowing children"
+                      title={(selectedEl.clipContent ?? alOn) ? 'Clip content: On' : 'Clip content: Off'}
                       aria-label="Clip overflowing children"
-                      className={`h-7 rounded-lg px-2 text-[10px] font-semibold ${(selectedEl.clipContent ?? alOn) ? activePill : hoverItem}`}
+                      className={`h-8 w-8 rounded-lg ${(selectedEl.clipContent ?? alOn) ? activePill : hoverItem}`}
                     >
-                      {(selectedEl.clipContent ?? alOn) ? 'On' : 'Off'}
+                      <IconPower size={16} stroke={2} />
                     </AriaToggle>
                   </div>
                 </div>

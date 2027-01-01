@@ -249,27 +249,29 @@ export const NOTE_PRESET_BY_ID: Record<string, NotePreset> = Object.fromEntries(
   NOTE_PRESETS.map((p) => [p.id, p]),
 );
 
+import { STICKER_PRESETS, type StickerCategory } from './stickers';
+
 export interface StampPreset {
   id: StampKind;
+  category: StickerCategory;
   name: string;
-  badge: string;
-  glyph: string;
   w: number;
   h: number;
   fill: string;
   text: string;
-  shape: 'pill' | 'circle';
+  shape: 'sticker';
 }
 
-export const STAMP_PRESETS: StampPreset[] = [
-  { id: 'approved', name: 'Approved', badge: '✓ APPROVED', glyph: '✓', w: 126, h: 36, fill: '#10b981', text: 'APPROVED', shape: 'pill' },
-  { id: 'wip', name: 'WIP', badge: '⚙ WIP', glyph: '⚙', w: 94, h: 36, fill: '#f59e0b', text: 'WIP', shape: 'pill' },
-  { id: 'blocked', name: 'Blocked', badge: '✕ BLOCKED', glyph: '✕', w: 118, h: 36, fill: '#ef4444', text: 'BLOCKED', shape: 'pill' },
-  { id: 'review', name: 'Needs Review', badge: '● NEEDS REVIEW', glyph: '●', w: 148, h: 36, fill: '#6366f1', text: 'NEEDS REVIEW', shape: 'pill' },
-  { id: 'dot-vote', name: 'Dot Vote', badge: '+1', glyph: '+1', w: 38, h: 38, fill: '#ec4899', text: '+1', shape: 'circle' },
-  { id: 'thumbs-up', name: 'Thumbs Up', badge: '👍', glyph: '👍', w: 46, h: 46, fill: '#3b82f6', text: '👍', shape: 'circle' },
-  { id: 'question', name: 'Question', badge: '?', glyph: '?', w: 44, h: 44, fill: '#8b5cf6', text: '?', shape: 'circle' },
-];
+export const STAMP_PRESETS: StampPreset[] = STICKER_PRESETS.map((s) => ({
+  id: s.id,
+  category: s.category,
+  name: s.name,
+  w: s.w,
+  h: s.h,
+  fill: s.fill,
+  text: s.text,
+  shape: 'sticker',
+}));
 
 export const STAMP_PRESET_BY_ID: Record<StampKind, StampPreset> = Object.fromEntries(
   STAMP_PRESETS.map((s) => [s.id, s]),

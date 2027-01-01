@@ -1,9 +1,10 @@
-import type { BoardPage, CanvasElement, ThemeMode } from '../types/canvas';
-import { isEmbeddedImage } from '../store/boardStorage';
+import type { BoardPage, CanvasElement, ThemeMode, WireframeTheme } from '../types/canvas';
+import { isEmbeddedImage, isSafeImageUrl } from '../store/boardStorage';
 import { measureExportScene } from './exportSvg';
 import { drawElement, roundRectPath } from './renderer';
 import { getAncestorClipChain, isEffectivelyHidden } from './autoLayout';
 import { drawMidFiWireframe } from './renderMidFiWireframe';
+import { getStickerDataUri } from '../data/stickers';
 
 interface PdfPageRender {
   jpeg: Uint8Array;
@@ -24,13 +25,13 @@ function base64ToBytes(b64: string): Uint8Array {
 
 async function renderPageToJpeg(
   page: BoardPage,
-  options: { theme?: ThemeMode; font?: string; sketchMode?: boolean },
+  options: { theme?: ThemeMode; font?: string; sketchMode?: boolean; wireframeTheme?: WireframeTheme },
 ): Promise<PdfPageRender> {
   const byId = new Map(page.elements.map((el) => [el.id, el]));
   const visible = page.elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
   const fallbackBg = page.background ?? (options.theme === 'dark' ? '#121216' : '#ffffff');
   const scene = visible.length > 0
-    ? measureExportScene(visible, { background: fallbackBg, theme: options.theme, font: options.font, sketchMode: options.sketchMode })
+    ? measureExportScene(visible, { background: fallbackBg, theme: options.theme, font: options.font, sketchMode: options.sketchMode, wireframeTheme: options.wireframeTheme })
     : { x: 0, y: 0, width: 960, height: 600 };
 
   const scale = Math.min(2, MAX_PDF_EDGE / Math.max(scene.width, scene.height, 1));
@@ -38,10 +39,16 @@ async function renderPageToJpeg(
   const pixelHeight = Math.max(1, Math.round(scene.height * scale));
 
   const images = new Map<string, HTMLImageElement>();
-  const sources = new Set(visible.flatMap((el) => el.type === 'image' && el.imageSrc ? [el.imageSrc] : []));
+  const sources = new Set(visible.flatMap((el) => {
+    if ((el.type === 'image' || el.type === 'embed') && el.imageSrc) return [el.imageSrc];
+    if (el.type === 'stamp') return [getStickerDataUri(el.stampKind)];
+    return [];
+  }));
   await Promise.all([...sources].map(async (source) => {
-    if (!isEmbeddedImage(source)) return;
+    const embedded = isEmbeddedImage(source);
+    if (!embedded && !isSafeImageUrl(source)) return;
     const image = new Image();
+    if (!embedded) image.crossOrigin = 'anonymous';
     image.src = source;
     try {
       await image.decode();
@@ -58,7 +65,7 @@ async function renderPageToJpeg(
   if (!ctx) throw new Error('Canvas is unavailable for PDF export.');
   const drawing = Object.assign(ctx, {
     drawMidFi: drawMidFiWireframe,
-    renderOptions: { sketchMode: options.sketchMode ?? false, fastRender: false },
+    renderOptions: { sketchMode: options.sketchMode ?? false, fastRender: false, wireframeTheme: options.wireframeTheme ?? 'indigo' },
   });
   drawing.fillStyle = fallbackBg;
   drawing.fillRect(0, 0, pixelWidth, pixelHeight);
@@ -102,7 +109,7 @@ function concatBytes(chunks: Uint8Array[]): Uint8Array<ArrayBuffer> {
 
 export async function exportPagesToPdf(
   pages: BoardPage[],
-  options: { theme?: ThemeMode; font?: string; sketchMode?: boolean } = {},
+  options: { theme?: ThemeMode; font?: string; sketchMode?: boolean; wireframeTheme?: WireframeTheme } = {},
 ): Promise<Blob> {
   if (pages.length === 0) throw new Error('There are no pages to export.');
   const rendered: PdfPageRender[] = [];

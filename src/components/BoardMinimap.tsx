@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { useBoardStore } from '../store/useBoardStore';
 import type { Camera, Point } from '../types/canvas';
 import { getBounds, screenToWorld } from '../utils/geometry';
+import { getWireframeThemeAccent } from '../theme/wireframeTheme';
 
 const WIDTH = 168;
 const HEIGHT = 108;
@@ -26,8 +27,8 @@ interface Projection {
 export default function BoardMinimap({
   ref, centerOn,
 }: { ref: Ref<BoardMinimapHandle>; centerOn: (point: Point) => void }) {
-  const { elements, theme, pageBackground } = useBoardStore(useShallow((state) => ({
-    elements: state.elements, theme: state.theme, pageBackground: state.pageBackground,
+  const { elements, theme, wireframeTheme, pageBackground } = useBoardStore(useShallow((state) => ({
+    elements: state.elements, theme: state.theme, wireframeTheme: state.wireframeTheme, pageBackground: state.pageBackground,
   })));
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const previewRef = useRef(useBoardStore.getState().camera);
@@ -96,8 +97,9 @@ export default function BoardMinimap({
       const h = window.innerHeight / camera.zoom * scale;
       context.setTransform(DPR, 0, 0, DPR, 0, 0);
       context.drawImage(overview, 0, 0, WIDTH, HEIGHT);
-      context.strokeStyle = theme === 'dark' ? '#a5b4fc' : '#6965db';
-      context.fillStyle = theme === 'dark' ? 'rgba(165,180,252,0.18)' : 'rgba(105,101,219,0.18)';
+      const accent = getWireframeThemeAccent(wireframeTheme, theme === 'dark');
+      context.strokeStyle = accent;
+      context.fillStyle = `${accent}2e`;
       context.lineWidth = 2;
       if (x + w < 0 || x > WIDTH || y + h < 0 || y > HEIGHT) {
         // Keep the camera direction legible when the viewport is off the board.
@@ -105,7 +107,7 @@ export default function BoardMinimap({
         const cy = Math.min(HEIGHT - 5, Math.max(5, y + h / 2));
         context.beginPath();
         context.arc(cx, cy, 3, 0, Math.PI * 2);
-        context.fillStyle = theme === 'dark' ? '#a5b4fc' : '#6965db';
+        context.fillStyle = accent;
         context.fill();
       } else {
         // Clamp to inner edge so the viewport outline remains clearly visible even when zoomed out
@@ -124,7 +126,7 @@ export default function BoardMinimap({
       window.removeEventListener('resize', buildOverview);
       drawViewportRef.current = null;
     };
-  }, [elements, theme, pageBackground]);
+  }, [elements, theme, wireframeTheme, pageBackground]);
 
   return (
     <button

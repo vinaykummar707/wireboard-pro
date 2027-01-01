@@ -1,6 +1,7 @@
 import React, { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   IconBorderAll,
+  IconCheck,
   IconClipboard,
   IconCommand,
   IconDots,
@@ -14,6 +15,7 @@ import {
   IconMap2,
   IconMagnet,
   IconMoon,
+  IconPalette,
   IconPaletteOff,
   IconPlus,
   IconRotateClockwise,
@@ -44,10 +46,12 @@ import { WIREFRAME_NAMES } from './data/wireframeNames';
 import { ICON_BY_ID, WIREFRAME_ICONS } from './data/icons';
 import { createDefaultTableData, NOTE_PRESET_BY_ID, NOTE_PRESETS, STAMP_PRESET_BY_ID, STAMP_PRESETS, tableDataToText } from './data/notes';
 import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
+import { WIREFRAME_THEME_OPTIONS } from './theme/wireframeTheme';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
-import { enforceFrameZOrder, getDescendantIds } from './utils/autoLayout';
-import { getBounds, screenToWorld } from './utils/geometry';
-import { deleteElements , duplicateIntoBoard } from './utils/boardElements';
+import { applyAutoLayout, enforceFrameZOrder, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked } from './utils/autoLayout';
+import { getBounds, screenToWorld, snapVal, topmostElementAt } from './utils/geometry';
+import { deleteElements, duplicateIntoBoard } from './utils/boardElements';
+import { computeInitialImageSize, createGenericEmbedMeta, isImageUrl, loadImageFromUrl, parseEmbedUrl, processImageFile } from './utils/imageProcessing';
 import { AriaButton, AriaModal, AriaPopover, AriaSearch, AriaToggle, AriaToolbar } from './components/EditorUI';
 import {
   HAND_FONTS,
@@ -90,6 +94,7 @@ const PRIMITIVE_LABELS: Record<string, string> = {
   pin: 'Annotation Pin',
   frame: 'Frame',
   image: 'Image',
+  embed: 'Video / Embed Card',
 };
 
 function layerName(el: CanvasElement) {
@@ -117,6 +122,7 @@ function findOpenPlacement(elements: CanvasElement[], baseX: number, baseY: numb
 export default function App() {
   const store = useBoardStore(useShallow((state) => ({
     theme: state.theme,
+    wireframeTheme: state.wireframeTheme,
     gridMode: state.gridMode,
     pageBackground: state.pageBackground,
     sketchMode: state.sketchMode,
@@ -132,6 +138,7 @@ export default function App() {
     setGridMode: state.setGridMode,
     setPageBackground: state.setPageBackground,
     setTheme: state.setTheme,
+    setWireframeTheme: state.setWireframeTheme,
     setTool: state.setTool,
     toggleSketchMode: state.toggleSketchMode,
     toggleSnap: state.toggleSnap,
@@ -167,6 +174,10 @@ export default function App() {
   const backupReadRef = useRef(0);
   const [toast, setToast] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceFileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetIdRef = useRef<string | null>(null);
+  const dragDepthRef = useRef(0);
+  const [isDraggingFile, setIsDraggingFile] = useState(false);
   const copiedSinceFocusRef = useRef(false);
   const [layersOpen, setLayersOpen] = useState(false);
   const [layersFocus, setLayersFocus] = useState<{ id: string | null }>({ id: null });
@@ -257,42 +268,271 @@ export default function App() {
     return current.elements.length - remaining.length;
   }, []);
 
-  const insertImageFromFile = useCallback((file: File) => {
-    if (!file || !file.type.startsWith('image/')) return;
+  const insertImageFiles = useCallback(async (files: File[], dropScreenPt?: Point) => {
+    const candidates = files.filter((f) => f && (f.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg|avif|bmp|heic|heif)$/i.test(f.name || '')));
+    if (candidates.length === 0) return;
     const pageId = useBoardStore.getState().activePageId;
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = String(reader.result || '');
-      if (!dataUrl) return;
-      const img = new Image();
-      img.onload = () => {
-        if (useBoardStore.getState().activePageId !== pageId) return;
-        const maxW = 420;
-        const scale = img.naturalWidth > maxW ? maxW / img.naturalWidth : 1;
-        const w = Math.max(80, Math.round(img.naturalWidth * scale));
-        const h = Math.max(60, Math.round(img.naturalHeight * scale));
-        const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, useBoardStore.getState().camera);
-        const st = useBoardStore.getState();
-        const el = makeEl('image', {
-          x: Math.round(center.x - w / 2),
-          y: Math.round(center.y - h / 2),
-          w,
-          h,
-          stroke: 'transparent',
-          fill: 'transparent',
-          radius: 8,
-          imageSrc: dataUrl,
-          text: file.name.replace(/\.[^.]+$/, '') || 'Image',
-        });
-        st.setElements([...st.elements, el], true);
-        st.setSelectedIds([el.id]);
+    const processed = [];
+    let firstError: string | null = null;
+    for (const file of candidates) {
+      try {
+        processed.push(await processImageFile(file));
+      } catch (err) {
+        if (!firstError) firstError = err instanceof Error ? err.message : 'Could not import image.';
+      }
+    }
+    if (useBoardStore.getState().activePageId !== pageId) return;
+    if (processed.length === 0) {
+      if (firstError) notify(firstError);
+      return;
+    }
+
+    const st = useBoardStore.getState();
+    const dropWorld = dropScreenPt
+      ? (stageRef.current?.screenToWorld(dropScreenPt.x, dropScreenPt.y) ?? screenToWorld(dropScreenPt.x, dropScreenPt.y, st.camera))
+      : null;
+
+    // Drop single image directly onto a placeholder or avatar to fill it in-place
+    if (processed.length === 1 && dropWorld) {
+      const hit = topmostElementAt(st.elements, dropWorld, st.camera.zoom);
+      if (hit && !hit.locked && (hit.type === 'wf-image' || hit.type === 'placeholder' || hit.type === 'wf-avatar')) {
+        const img = processed[0];
+        const nextEls = st.elements.map((el) =>
+          el.id === hit.id
+            ? {
+                ...el,
+                type: 'image',
+                imageSrc: img.dataUrl,
+                imageAssetId: img.assetId,
+                imageNaturalWidth: img.naturalWidth,
+                imageNaturalHeight: img.naturalHeight,
+                imageFit: 'cover' as const,
+                imageMask: hit.type === 'wf-avatar' ? ('circle' as const) : el.imageMask,
+                imageCrop: undefined,
+                text: img.name || el.text,
+              }
+            : el,
+        );
+        st.setElements(nextEls, true);
+        st.setSelectedIds([hit.id]);
         st.setTool('select');
-        notify('Image added');
-      };
-      img.src = dataUrl;
-    };
-    reader.readAsDataURL(file);
+        notify('Filled placeholder with image');
+        return;
+      }
+    }
+
+    const baseCenter = dropWorld ?? (stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera));
+    const next = [...st.elements];
+    const byId = new Map(next.map((e) => [e.id, e]));
+    const insertedIds: string[] = [];
+    let anyCompressed = false;
+    let anyParented = false;
+    const cols = Math.min(3, Math.ceil(Math.sqrt(processed.length)));
+    const cellW = 456;
+    const cellH = 340;
+
+    processed.forEach((img, idx) => {
+      if (img.compressed) anyCompressed = true;
+      const sized = computeInitialImageSize(img.naturalWidth, img.naturalHeight);
+      let x: number;
+      let y: number;
+      if (processed.length === 1) {
+        const rawX = baseCenter.x - sized.w / 2;
+        const rawY = baseCenter.y - sized.h / 2;
+        const pos = dropWorld ? { x: Math.round(rawX), y: Math.round(rawY) } : findOpenPlacement(next, rawX, rawY);
+        x = snapVal(pos.x, st.snapToGrid);
+        y = snapVal(pos.y, st.snapToGrid);
+      } else {
+        const col = idx % cols;
+        const row = Math.floor(idx / cols);
+        const gridOriginX = baseCenter.x - ((Math.min(cols, processed.length) - 1) * cellW) / 2;
+        x = snapVal(Math.round(gridOriginX + col * cellW - sized.w / 2), st.snapToGrid);
+        y = snapVal(Math.round(baseCenter.y + row * cellH - sized.h / 2), st.snapToGrid);
+      }
+      const el = makeEl('image', {
+        x,
+        y,
+        w: sized.w,
+        h: sized.h,
+        stroke: 'transparent',
+        fill: 'transparent',
+        radius: 8,
+        imageSrc: img.dataUrl,
+        imageAssetId: img.assetId,
+        imageNaturalWidth: img.naturalWidth,
+        imageNaturalHeight: img.naturalHeight,
+        imageFit: 'cover',
+        text: img.name || 'Image',
+      });
+      const cx = x + sized.w / 2;
+      const cy = y + sized.h / 2;
+      const targetFrame = [...st.elements].reverse().find((item) => {
+        if (item.type !== 'frame' || isEffectivelyHidden(item, byId) || isEffectivelyLocked(item, byId)) return false;
+        const fb = getBounds(item);
+        return cx >= fb.x && cx <= fb.x + fb.w && cy >= fb.y && cy <= fb.y + fb.h;
+      });
+      if (targetFrame) {
+        el.parentFrameId = targetFrame.id;
+        anyParented = true;
+      }
+      next.push(el);
+      insertedIds.push(el.id);
+    });
+
+    if (anyParented) {
+      enforceFrameZOrder(next);
+      applyAutoLayout(next);
+    }
+    st.setElements(next, true);
+    st.setSelectedIds(insertedIds);
+    st.setTool('select');
+    if (firstError) {
+      notify(`Added ${insertedIds.length} image(s) · ${firstError}`);
+    } else if (insertedIds.length > 1) {
+      notify(anyCompressed ? `Added ${insertedIds.length} images (optimized)` : `Added ${insertedIds.length} images`);
+    } else {
+      notify(anyCompressed ? 'Image added (auto-optimized)' : 'Image added');
+    }
+  }, [notify]);
+
+  const triggerReplaceImage = useCallback((elementId: string) => {
+    replaceTargetIdRef.current = elementId;
+    replaceFileInputRef.current?.click();
   }, []);
+
+  const replaceImageWithFile = useCallback(async (elementId: string, file: File) => {
+    const pageId = useBoardStore.getState().activePageId;
+    try {
+      const img = await processImageFile(file);
+      const st = useBoardStore.getState();
+      if (st.activePageId !== pageId) return;
+      const next = st.elements.map((el) => {
+        if (el.id !== elementId || el.locked) return el;
+        const nextH = el.imageMask === 'circle'
+          ? el.h
+          : Math.max(40, Math.round(el.w / Math.max(0.1, img.naturalWidth / Math.max(1, img.naturalHeight))));
+        return {
+          ...el,
+          h: nextH,
+          imageSrc: img.dataUrl,
+          imageAssetId: img.assetId,
+          imageNaturalWidth: img.naturalWidth,
+          imageNaturalHeight: img.naturalHeight,
+          imageCrop: undefined,
+          text: img.name || el.text,
+        };
+      });
+      st.setElements(next, true);
+      notify('Image replaced');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not replace image.');
+    }
+  }, [notify]);
+
+  const insertImageFromUrl = useCallback(async (rawUrl: string) => {
+    const trimmed = rawUrl.trim();
+    if (!trimmed) return;
+    const pageId = useBoardStore.getState().activePageId;
+    try {
+      const img = await loadImageFromUrl(trimmed);
+      const st = useBoardStore.getState();
+      if (st.activePageId !== pageId) return;
+      const sized = computeInitialImageSize(img.naturalWidth, img.naturalHeight);
+      const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera);
+      const pos = findOpenPlacement(st.elements, center.x - sized.w / 2, center.y - sized.h / 2);
+      const el = makeEl('image', {
+        x: snapVal(pos.x, st.snapToGrid),
+        y: snapVal(pos.y, st.snapToGrid),
+        w: sized.w,
+        h: sized.h,
+        stroke: 'transparent',
+        fill: 'transparent',
+        radius: 8,
+        imageSrc: img.dataUrl,
+        imageAssetId: img.assetId,
+        imageNaturalWidth: img.naturalWidth,
+        imageNaturalHeight: img.naturalHeight,
+        imageFit: 'cover',
+        text: img.name || 'Web Image',
+      });
+      const byId = new Map(st.elements.map((e) => [e.id, e]));
+      const cx = el.x + el.w / 2;
+      const cy = el.y + el.h / 2;
+      const targetFrame = [...st.elements].reverse().find((item) => {
+        if (item.type !== 'frame' || isEffectivelyHidden(item, byId) || isEffectivelyLocked(item, byId)) return false;
+        const fb = getBounds(item);
+        return cx >= fb.x && cx <= fb.x + fb.w && cy >= fb.y && cy <= fb.y + fb.h;
+      });
+      const next = [...st.elements, el];
+      if (targetFrame) {
+        el.parentFrameId = targetFrame.id;
+        enforceFrameZOrder(next);
+        applyAutoLayout(next);
+      }
+      st.setElements(next, true);
+      st.setSelectedIds([el.id]);
+      st.setTool('select');
+      notify(img.isExternal ? 'Image linked from URL' : 'Image imported from URL');
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Could not load image from URL.');
+    }
+  }, [notify]);
+
+  const insertEmbedFromUrl = useCallback((rawUrl: string) => {
+    const meta = parseEmbedUrl(rawUrl) ?? createGenericEmbedMeta(rawUrl);
+    if (!meta) {
+      notify('Enter a valid URL starting with https://');
+      return;
+    }
+    const st = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera);
+    const w = 360;
+    const h = 248;
+    const pos = findOpenPlacement(st.elements, center.x - w / 2, center.y - h / 2);
+    const el = makeEl('embed', {
+      x: snapVal(pos.x, st.snapToGrid),
+      y: snapVal(pos.y, st.snapToGrid),
+      w,
+      h,
+      stroke: '#cbd5e1',
+      fill: '#ffffff',
+      radius: 12,
+      linkUrl: meta.url,
+      embedProvider: meta.provider,
+      text: meta.title,
+      imageSrc: meta.thumbnailUrl,
+    });
+    st.setElements([...st.elements, el], true);
+    st.setSelectedIds([el.id]);
+    st.setTool('select');
+    notify(`Added ${meta.provider === 'link' ? 'Embed' : meta.provider[0].toUpperCase() + meta.provider.slice(1)} card`);
+  }, [notify]);
+
+  const insertMediaAsset = useCallback((asset: { src: string; assetId?: string; name?: string; naturalWidth?: number; naturalHeight?: number }) => {
+    const st = useBoardStore.getState();
+    const sized = computeInitialImageSize(asset.naturalWidth || 320, asset.naturalHeight || 220);
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, st.camera);
+    const pos = findOpenPlacement(st.elements, center.x - sized.w / 2, center.y - sized.h / 2);
+    const el = makeEl('image', {
+      x: snapVal(pos.x, st.snapToGrid),
+      y: snapVal(pos.y, st.snapToGrid),
+      w: sized.w,
+      h: sized.h,
+      stroke: 'transparent',
+      fill: 'transparent',
+      radius: 8,
+      imageSrc: asset.src,
+      imageAssetId: asset.assetId,
+      imageNaturalWidth: asset.naturalWidth,
+      imageNaturalHeight: asset.naturalHeight,
+      imageFit: 'cover',
+      text: asset.name || 'Image',
+    });
+    st.setElements([...st.elements, el], true);
+    st.setSelectedIds([el.id]);
+    st.setTool('select');
+    notify('Reused image from board');
+  }, [notify]);
 
   useEffect(() => {
     const onWindowFocus = () => {
@@ -311,15 +551,37 @@ export default function App() {
       }
       const items = e.clipboardData?.items;
       if (items) {
+        const imageFiles: File[] = [];
         for (let i = 0; i < items.length; i++) {
           if (items[i].type.startsWith('image/')) {
             const f = items[i].getAsFile();
-            if (f) {
-              e.preventDefault();
-              insertImageFromFile(f);
-              return;
-            }
+            if (f) imageFiles.push(f);
           }
+        }
+        if (imageFiles.length > 0) {
+          e.preventDefault();
+          void insertImageFiles(imageFiles);
+          return;
+        }
+      }
+      const html = e.clipboardData?.getData('text/html') || '';
+      const imgMatch = html.match(/<img[^>]+src=["']([^"']+)["']/i);
+      if (imgMatch?.[1] && /^https?:\/\//i.test(imgMatch[1])) {
+        e.preventDefault();
+        void insertImageFromUrl(imgMatch[1]);
+        return;
+      }
+      const plain = (e.clipboardData?.getData('text/plain') || '').trim();
+      if (plain && !plain.includes('\n')) {
+        if (parseEmbedUrl(plain)) {
+          e.preventDefault();
+          insertEmbedFromUrl(plain);
+          return;
+        }
+        if (isImageUrl(plain)) {
+          e.preventDefault();
+          void insertImageFromUrl(plain);
+          return;
         }
       }
       if (st.clipboard.length > 0) {
@@ -335,7 +597,7 @@ export default function App() {
       window.removeEventListener('focus', onWindowFocus);
       window.removeEventListener('paste', onPaste);
     };
-  }, [insertImageFromFile, notify]);
+  }, [insertEmbedFromUrl, insertImageFiles, insertImageFromUrl, notify]);
 
   const openLayers = useCallback((origin: HTMLElement | null) => {
     layersReturnRef.current = origin;
@@ -481,7 +743,7 @@ export default function App() {
       const element = makeEl(def.id, {
         x: pos.x,
         y: pos.y,
-        w: def.w, h: def.h, fill: def.defaultFill || '#ffffff', text: def.text,
+        w: def.w, h: def.h, fill: def.defaultFill || 'transparent', text: def.text,
       });
       current.setElements([...current.elements, element], true);
       current.setSelectedIds([element.id]);
@@ -598,12 +860,10 @@ export default function App() {
       w: st.w,
       h: st.h,
       fill: st.fill,
-      stroke: st.stroke,
-      textColor: st.textColor,
+      stroke: 'transparent',
       stampKind: st.id,
-      text: st.label,
-      rotation: st.rotation ?? 0,
-      fontSize: st.shape === 'circle' ? 16 : 12,
+      text: st.text,
+      fontSize: 12,
       fontWeight: 'bold',
     });
     current.setElements([...current.elements, element], true);
@@ -612,28 +872,30 @@ export default function App() {
     notify(`Stamped ${st.name}`);
   };
 
-  const insertSwimlane = () => {
+  const insertSwimlane = (orientation: 'horizontal' | 'vertical' = 'horizontal') => {
     const current = useBoardStore.getState();
+    const w = orientation === 'vertical' ? 760 : 840;
+    const h = orientation === 'vertical' ? 480 : 440;
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - 420, center.y - 220);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
     const element = makeEl('swimlane', {
       x: pos.x,
       y: pos.y,
-      w: 840,
-      h: 440,
-      fill: '#eff6ff',
-      stroke: '#6366f1',
+      w,
+      h,
+      fill: 'transparent',
+      stroke: '#94a3b8',
       strokeStyle: 'dashed',
       radius: 12,
-      swimlaneOrientation: 'horizontal',
-      text: 'User\nSystem',
+      swimlaneOrientation: orientation,
+      text: orientation === 'vertical' ? 'Discovery\nDesign\nBuild' : 'User\nSystem',
     });
     const next = [...current.elements, element];
     enforceFrameZOrder(next);
     current.setElements(next, true);
     current.setSelectedIds([element.id]);
     current.setTool('select');
-    notify('Added Swimlane Backdrop');
+    notify(orientation === 'vertical' ? 'Added Vertical Swimlane' : 'Added Swimlane Backdrop');
   };
 
   const insertTable = (preset: 'basic' | 'matrix' | 'journey' = 'basic') => {
@@ -648,8 +910,8 @@ export default function App() {
       y: pos.y,
       w,
       h,
-      fill: '#ffffff',
-      stroke: '#cbd5e1',
+      fill: 'transparent',
+      stroke: '#94a3b8',
       radius: 8,
       tableData: td,
       text: tableDataToText(td),
@@ -658,6 +920,51 @@ export default function App() {
     current.setSelectedIds([element.id]);
     current.setTool('select');
     notify(preset === 'matrix' ? 'Added Feature Matrix' : preset === 'journey' ? 'Added User Journey Table' : 'Added Table');
+  };
+
+  const insertBlock = (blockId: string) => {
+    if (blockId === 'table-basic') return insertTable('basic');
+    if (blockId === 'table-matrix') return insertTable('matrix');
+    if (blockId === 'table-journey') return insertTable('journey');
+    if (blockId === 'swimlane-h') return insertSwimlane('horizontal');
+    if (blockId === 'swimlane-v') return insertSwimlane('vertical');
+    const current = useBoardStore.getState();
+    const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
+    if (blockId.startsWith('frame-')) {
+      const dims: Record<string, [number, number, string]> = {
+        'frame-mobile': [390, 844, 'Mobile'],
+        'frame-tablet': [768, 1024, 'Tablet'],
+        'frame-desktop': [1440, 900, 'Desktop'],
+        'frame-slide': [1280, 720, 'Slide'],
+      };
+      const [w, h, prefix] = dims[blockId] ?? [390, 844, 'Frame'];
+      const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+      const n = current.elements.filter((x) => x.type === 'frame').length + 1;
+      const frame = makeEl('frame', { x: pos.x, y: pos.y, w, h, fill: 'transparent', radius: 12, text: `${prefix} ${n}` });
+      current.setElements([...current.elements, frame], true);
+      current.setSelectedIds([frame.id]);
+      current.setTool('select');
+      notify(`Added ${prefix} Frame (${w}×${h})`);
+      return;
+    }
+    if (blockId === 'pin') {
+      const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+      const pos = findOpenPlacement(current.elements, center.x - 14, center.y - 14);
+      const el = makeEl('pin', { x: pos.x, y: pos.y, w: 28, h: 28, stroke: '#ffffff', fill: '#4f46e5', fontSize: 12, pinNumber: maxPin + 1, text: 'Spec note' });
+      current.setElements([...current.elements, el], true);
+      current.setSelectedIds([el.id]);
+      current.setTool('select');
+      notify(`Added Pin #${maxPin + 1}`);
+      return;
+    }
+    if (blockId === 'callout') {
+      const pos = findOpenPlacement(current.elements, center.x - 110, center.y - 48);
+      const el = makeEl('callout', { x: pos.x, y: pos.y, w: 220, h: 96, stroke: current.style.stroke, fill: '#fef9c3', radius: 12, text: 'Callout note' });
+      current.setElements([...current.elements, el], true);
+      current.setSelectedIds([el.id]);
+      current.setTool('select');
+      notify('Added Callout Bubble');
+    }
   };
 
   const closeExport = () => {
@@ -703,6 +1010,7 @@ export default function App() {
       const options = {
         theme: current.theme,
         sketchMode: current.sketchMode,
+        wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
         background: current.pageBackground || (current.theme === 'dark' ? '#121215' : '#f8f9fa'),
       };
@@ -739,6 +1047,7 @@ export default function App() {
       const blob = await exportPagesToPdf(doc.pages, {
         theme: current.theme,
         sketchMode: current.sketchMode,
+        wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
       });
       if (backupReadRef.current !== opened) return;
@@ -764,6 +1073,7 @@ export default function App() {
       const blob = await exportElementsToPng(current.elements, {
         theme: current.theme,
         sketchMode: current.sketchMode,
+        wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
         background: current.pageBackground || (current.theme === 'dark' ? '#121215' : '#f8f9fa'),
       });
@@ -816,12 +1126,31 @@ export default function App() {
   return (
     <div
       className="relative h-screen w-screen overflow-hidden select-none"
-      onDragOver={(e) => { if (e.dataTransfer?.types?.includes('Files')) e.preventDefault(); }}
-      onDrop={(e) => {
-        const f = e.dataTransfer?.files?.[0];
-        if (f && f.type.startsWith('image/')) {
+      onDragEnter={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          dragDepthRef.current += 1;
+          setIsDraggingFile(true);
+        }
+      }}
+      onDragOver={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
           e.preventDefault();
-          insertImageFromFile(f);
+          e.dataTransfer.dropEffect = 'copy';
+        }
+      }}
+      onDragLeave={(e) => {
+        if (e.dataTransfer?.types?.includes('Files')) {
+          dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+          if (dragDepthRef.current === 0) setIsDraggingFile(false);
+        }
+      }}
+      onDrop={(e) => {
+        dragDepthRef.current = 0;
+        setIsDraggingFile(false);
+        const files = Array.from(e.dataTransfer?.files || []);
+        if (files.length > 0) {
+          e.preventDefault();
+          void insertImageFiles(files, { x: e.clientX, y: e.clientY });
         }
       }}
     >
@@ -829,13 +1158,36 @@ export default function App() {
         ref={fileInputRef}
         type="file"
         accept="image/*"
+        multiple
         className="hidden"
         onChange={(e) => {
-          const f = e.target.files?.[0];
-          if (f) insertImageFromFile(f);
+          const files = Array.from(e.target.files || []);
+          if (files.length > 0) void insertImageFiles(files);
           e.target.value = '';
         }}
       />
+      <input
+        ref={replaceFileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          const targetId = replaceTargetIdRef.current;
+          replaceTargetIdRef.current = null;
+          if (f && targetId) void replaceImageWithFile(targetId, f);
+          e.target.value = '';
+        }}
+      />
+      {isDraggingFile && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[#6965db]/12 backdrop-blur-[1px]">
+          <div className={`flex flex-col items-center gap-1.5 rounded-2xl border-2 border-dashed border-[#6965db] px-7 py-5 shadow-2xl ${isDark ? 'bg-[#232329]/95 text-slate-100' : 'bg-white/95 text-slate-800'}`}>
+            <IconUpload size={26} stroke={2} className="text-[#6965db]" />
+            <span className="text-sm font-bold">Drop images to add to canvas</span>
+            <span className="text-xs opacity-65">Drop onto a placeholder or avatar to fill it in-place</span>
+          </div>
+        </div>
+      )}
       <CanvasStage
         ref={stageRef}
         openLayers={openLayers}
@@ -844,9 +1196,10 @@ export default function App() {
         onViewportChange={updateMinimapViewport}
         removeElements={removeElements}
         elementLabel={layerName}
+        onReplaceImage={triggerReplaceImage}
+        onMediaToast={notify}
       />
 
-      {/* TOP HEADER: Centered Drawing Tools Dock (grouped + Library Popover aligned bottom-end under toolbar) */}
       {/* TOP HEADER: Centered Excalidraw-style Floating Tools Dock + Library Popover */}
       <header ref={editorHeaderRef} className="pointer-events-none fixed top-4 left-4 right-4 z-30 flex items-center justify-center">
         <DrawingDock
@@ -865,10 +1218,14 @@ export default function App() {
           insertIcon={insertIcon}
           insertShape={insertShape}
           insertNote={insertNote}
+          insertBlock={insertBlock}
           insertStickyVariant={insertStickyVariant}
           insertStamp={insertStamp}
           requestTemplate={(flow, opener) => requestPageAction({ kind: 'template', flow }, opener ?? libraryRef.current)}
           uploadImage={() => fileInputRef.current?.click()}
+          insertImageFromUrl={insertImageFromUrl}
+          insertEmbedFromUrl={insertEmbedFromUrl}
+          insertMediaAsset={insertMediaAsset}
         />
       </header>
 
@@ -1067,6 +1424,67 @@ export default function App() {
             </div>
           </AriaPopover>
 
+          {(() => {
+            const activeWfTheme = WIREFRAME_THEME_OPTIONS.find((opt) => opt.id === store.wireframeTheme) ?? WIREFRAME_THEME_OPTIONS[0];
+            return (
+              <AriaPopover
+                isDark={isDark}
+                placement="right"
+                title={`Wireframe Style: ${activeWfTheme.label}`}
+                aria-label="Wireframe style theme"
+                triggerClassName={`relative h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
+                popoverClassName="w-64 p-3"
+                trigger={
+                  <span className="relative inline-flex items-center justify-center">
+                    <IconPalette size={20} stroke={2} />
+                    <span
+                      className={`absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full border shadow-xs ${isDark ? 'border-[#232329]' : 'border-white'}`}
+                      style={{ backgroundColor: activeWfTheme.swatch }}
+                    />
+                  </span>
+                }
+              >
+                {(close) => (
+                  <div className="flex flex-col gap-2 text-[11px]">
+                    <div className="flex items-center justify-between px-0.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Wireframe Style</span>
+                      <span className="text-[10px] opacity-50">Canvas & Library</span>
+                    </div>
+                    <div className="flex flex-col gap-1" role="group" aria-label="Wireframe style themes">
+                      {WIREFRAME_THEME_OPTIONS.map((opt) => {
+                        const isSel = store.wireframeTheme === opt.id;
+                        return (
+                          <AriaButton
+                            key={opt.id}
+                            onPress={() => {
+                              store.setWireframeTheme(opt.id);
+                              notify(`Wireframe Style: ${opt.label}`);
+                              close();
+                            }}
+                            aria-label={`${opt.label} wireframe style`}
+                            className={`h-auto w-full !justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left ${isSel ? activePill : hoverItem}`}
+                          >
+                            <span className="flex min-w-0 items-center gap-2.5">
+                              <span
+                                className={`h-3.5 w-3.5 shrink-0 rounded-full border shadow-xs ${isSel ? 'border-white/70' : isDark ? 'border-white/20' : 'border-black/15'}`}
+                                style={{ backgroundColor: opt.swatch }}
+                              />
+                              <span className="flex min-w-0 flex-col">
+                                <span className="text-xs font-semibold leading-tight">{opt.label}</span>
+                                <span className={`truncate text-[10px] leading-tight ${isSel ? 'text-white/80' : 'opacity-60'}`}>{opt.desc}</span>
+                              </span>
+                            </span>
+                            {isSel && <IconCheck size={15} stroke={2.4} className="shrink-0" />}
+                          </AriaButton>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+              </AriaPopover>
+            );
+          })()}
+
           <AriaToggle
             isSelected={sketchMode}
             onChange={() => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); }}
@@ -1252,7 +1670,7 @@ export default function App() {
 
         <div className="flex w-full min-w-0 flex-1 justify-center xl:pr-[140px] 2xl:pr-[240px]">
           <ElementInspector stageRef={stageRef} isDark={isDark} island={island} activePill={activePill} hoverItem={hoverItem}
-            divider={divider} removeElements={removeElements} notify={notify} />
+            divider={divider} removeElements={removeElements} notify={notify} onReplaceImage={triggerReplaceImage} />
         </div>
       </div>
 
@@ -1271,6 +1689,12 @@ export default function App() {
             { id: 'act-shortcuts', group: 'Help', shortcut: '?', label: 'Keyboard Shortcuts', run: () => setShortcutsOpen(true) },
             { id: 'act-library', group: 'View', shortcut: 'W', label: drawerOpen ? 'Close Wireframe Library' : 'Open Wireframe Library', run: () => { setLayersOpen(false); setDrawerOpen((v) => !v); } },
             { id: 'act-theme', group: 'Theme', label: isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode', run: () => store.setTheme(isDark ? 'light' : 'dark') },
+            ...WIREFRAME_THEME_OPTIONS.map((opt) => ({
+              id: `act-wftheme-${opt.id}`,
+              group: 'Wireframe Theme',
+              label: `Wireframe Style: ${opt.label}`,
+              run: () => { store.setWireframeTheme(opt.id); notify(`Wireframe Style: ${opt.label}`); },
+            })),
             { id: 'act-sketch', group: 'View', label: sketchMode ? 'Disable Low-Fi Sketch Mode' : 'Enable Low-Fi Sketch Mode', run: () => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); } },
             { id: 'act-layers', group: 'View', shortcut: 'Enter', label: layersOpen ? 'Hide Layers Panel' : 'Open Layers Panel', run: () => layersOpen ? closeLayers() : openLayers(layersToggleRef.current) },
             { id: 'act-page', group: 'Pages', label: 'Add New Page', run: () => { store.addPage(); notify('New page created'); } },

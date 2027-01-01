@@ -3,6 +3,7 @@ import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
 import { makeEl } from '../data/templates';
 import { createDefaultTableData, NOTE_PRESET_BY_ID, STAMP_PRESET_BY_ID, tableDataToText } from '../data/notes';
+import { getStickerDataUri } from '../data/stickers';
 import { getAnchorPoint, getBounds, getConnectorMidpoint, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
 import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '../utils/renderer';
 import { CanvasImageCache } from '../utils/canvasImageCache';
@@ -10,12 +11,16 @@ import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
 import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
-import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type Point, type StickyVariant } from '../types/canvas';
+import { computeInitialImageSize, copyImageToClipboard, downloadImageSrc } from '../utils/imageProcessing';
+import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type ImageCrop, type Point, type StickyVariant, type WireframeTheme } from '../types/canvas';
 import { getContrastTextColor } from '../theme/tokens';
+import { getElementTextSlots, hitTestTextSlot, type TextSlot } from '../utils/inlineTextSlots';
+import { resolveWireframePalette } from '../theme/wireframeTheme';
 
 export interface CanvasStageHandle {
   center: () => Point;
   centerOn: (point: Point) => void;
+  screenToWorld: (sx: number, sy: number) => Point;
   fitContent: () => void;
   zoomBy: (factor: number) => void;
   editText: (element: CanvasElement, returnFocus: HTMLElement | null) => void;
@@ -32,6 +37,8 @@ interface CanvasStageProps {
   onViewportChange: (camera: Camera) => void;
   removeElements: (ids: Set<string>) => number;
   elementLabel: (element: CanvasElement) => string;
+  onReplaceImage?: (elementId: string) => void;
+  onMediaToast?: (message: string) => void;
 }
 
 const directionKeys: Record<string, [number, number]> = {
@@ -104,16 +111,221 @@ function isDarkColor(hex: string): boolean {
 }
 
 
-export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel }: CanvasStageProps) {
-  const { activePageId, elements, selectedIds, theme, gridMode, pageBackground, sketchMode, canvasFont } = useBoardStore(useShallow((state) => ({
+function ImageCropOverlay({ element, isDark, onDone }: { element: CanvasElement; isDark: boolean; onDone: () => void }) {
+  const camera = useBoardStore((s) => s.camera);
+  const initialCrop: ImageCrop = element.imageCrop ?? { x: 0, y: 0, w: 1, h: 1 };
+  const [draftCrop, setDraftCrop] = useState<ImageCrop>(initialCrop);
+  const dragRef = useRef<{ handle: string; startX: number; startY: number; orig: ImageCrop } | null>(null);
+
+  useEffect(() => {
+    setDraftCrop(element.imageCrop ?? { x: 0, y: 0, w: 1, h: 1 });
+  }, [element.id, element.imageCrop]);
+
+  const commitCrop = useCallback((crop: ImageCrop | undefined, close = false) => {
+    const st = useBoardStore.getState();
+    const isFull = !crop || (crop.x <= 0.005 && crop.y <= 0.005 && crop.w >= 0.995 && crop.h >= 0.995);
+    const nextCrop = isFull ? undefined : crop;
+    st.setElements(
+      st.elements.map((el) => (el.id === element.id ? { ...el, imageCrop: nextCrop } : el)),
+      true,
+    );
+    if (close) onDone();
+  }, [element.id, onDone]);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' || e.key === 'Enter') {
+        e.preventDefault();
+        e.stopPropagation();
+        commitCrop(draftCrop, true);
+      }
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, [commitCrop, draftCrop]);
+
+  const b = getBounds(element);
+  const tl = worldToScreen(b.x, b.y, camera);
+  const br = worldToScreen(b.x + b.w, b.y + b.h, camera);
+  const boxW = Math.max(16, br.x - tl.x);
+  const boxH = Math.max(16, br.y - tl.y);
+
+  const cropLeft = tl.x + draftCrop.x * boxW;
+  const cropTop = tl.y + draftCrop.y * boxH;
+  const cropW = Math.max(12, draftCrop.w * boxW);
+  const cropH = Math.max(12, draftCrop.h * boxH);
+
+  const startDrag = (handle: string, e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    dragRef.current = { handle, startX: e.clientX, startY: e.clientY, orig: { ...draftCrop } };
+  };
+
+  const onMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    if (!d) return;
+    e.stopPropagation();
+    const dx = (e.clientX - d.startX) / boxW;
+    const dy = (e.clientY - d.startY) / boxH;
+    const minSize = 0.08;
+    let { x, y, w, h } = d.orig;
+    const right = x + w;
+    const bottom = y + h;
+    if (d.handle === 'move') {
+      x = Math.max(0, Math.min(1 - w, x + dx));
+      y = Math.max(0, Math.min(1 - h, y + dy));
+    } else {
+      if (d.handle.includes('w')) {
+        x = Math.max(0, Math.min(right - minSize, x + dx));
+        w = right - x;
+      }
+      if (d.handle.includes('e')) {
+        w = Math.max(minSize, Math.min(1 - x, w + dx));
+      }
+      if (d.handle.includes('n')) {
+        y = Math.max(0, Math.min(bottom - minSize, y + dy));
+        h = bottom - y;
+      }
+      if (d.handle.includes('s')) {
+        h = Math.max(minSize, Math.min(1 - y, h + dy));
+      }
+    }
+    const next: ImageCrop = {
+      x: Math.round(x * 1000) / 1000,
+      y: Math.round(y * 1000) / 1000,
+      w: Math.round(w * 1000) / 1000,
+      h: Math.round(h * 1000) / 1000,
+    };
+    setDraftCrop(next);
+  };
+
+  const onUp = (e: React.PointerEvent) => {
+    if (!dragRef.current) return;
+    e.stopPropagation();
+    dragRef.current = null;
+    commitCrop(draftCrop, false);
+  };
+
+  const applyAspectPreset = (targetRatio: number | null) => {
+    if (!targetRatio) {
+      const full = { x: 0, y: 0, w: 1, h: 1 };
+      setDraftCrop(full);
+      commitCrop(undefined, false);
+      return;
+    }
+    const natW = element.imageNaturalWidth || element.w || 1;
+    const natH = element.imageNaturalHeight || element.h || 1;
+    const natRatio = natW / Math.max(1, natH);
+    let cw = 1;
+    let ch = 1;
+    if (natRatio > targetRatio) {
+      cw = targetRatio / natRatio;
+    } else {
+      ch = natRatio / targetRatio;
+    }
+    const next: ImageCrop = {
+      x: Math.round(((1 - cw) / 2) * 1000) / 1000,
+      y: Math.round(((1 - ch) / 2) * 1000) / 1000,
+      w: Math.round(cw * 1000) / 1000,
+      h: Math.round(ch * 1000) / 1000,
+    };
+    setDraftCrop(next);
+    commitCrop(next, false);
+  };
+
+  const handles: { id: string; left: number; top: number; cursor: string }[] = [
+    { id: 'nw', left: cropLeft, top: cropTop, cursor: 'nwse-resize' },
+    { id: 'n', left: cropLeft + cropW / 2, top: cropTop, cursor: 'ns-resize' },
+    { id: 'ne', left: cropLeft + cropW, top: cropTop, cursor: 'nesw-resize' },
+    { id: 'e', left: cropLeft + cropW, top: cropTop + cropH / 2, cursor: 'ew-resize' },
+    { id: 'se', left: cropLeft + cropW, top: cropTop + cropH, cursor: 'nwse-resize' },
+    { id: 's', left: cropLeft + cropW / 2, top: cropTop + cropH, cursor: 'ns-resize' },
+    { id: 'sw', left: cropLeft, top: cropTop + cropH, cursor: 'nesw-resize' },
+    { id: 'w', left: cropLeft, top: cropTop + cropH / 2, cursor: 'ew-resize' },
+  ];
+
+  const barTop = Math.max(12, tl.y - 46);
+  const barLeft = Math.max(12, Math.min(window.innerWidth - 340, tl.x + boxW / 2 - 165));
+  const btnCls = `cursor-pointer rounded-md px-2 py-1 text-[11px] font-medium transition-colors ${isDark ? 'text-slate-200 hover:bg-[#2e2d39]' : 'text-slate-700 hover:bg-slate-100'}`;
+
+  return (
+    <div
+      className="fixed inset-0 z-40 select-none"
+      onPointerDown={(e) => {
+        if (e.target === e.currentTarget) commitCrop(draftCrop, true);
+      }}
+    >
+      {/* Dimmed area inside element outside crop box */}
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: tl.y, width: boxW, height: Math.max(0, cropTop - tl.y) }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: cropTop + cropH, width: boxW, height: Math.max(0, br.y - (cropTop + cropH)) }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: tl.x, top: cropTop, width: Math.max(0, cropLeft - tl.x), height: cropH }} />
+      <div className="pointer-events-none fixed bg-black/45" style={{ left: cropLeft + cropW, top: cropTop, width: Math.max(0, br.x - (cropLeft + cropW)), height: cropH }} />
+
+      {/* Draggable crop frame with rule-of-thirds grid */}
+      <div
+        style={{ left: cropLeft, top: cropTop, width: cropW, height: cropH }}
+        onPointerDown={(e) => startDrag('move', e)}
+        onPointerMove={onMove}
+        onPointerUp={onUp}
+        className="fixed cursor-move border-2 border-[#6965db] shadow-[0_0_0_1px_rgba(255,255,255,0.65)]"
+      >
+        <div className="pointer-events-none absolute inset-x-0 top-1/3 h-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-x-0 top-2/3 h-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-y-0 left-1/3 w-px bg-white/50" />
+        <div className="pointer-events-none absolute inset-y-0 left-2/3 w-px bg-white/50" />
+      </div>
+
+      {/* 8 crop handles */}
+      {handles.map((h) => (
+        <div
+          key={h.id}
+          style={{ left: h.left - 6, top: h.top - 6, cursor: h.cursor }}
+          onPointerDown={(e) => startDrag(h.id, e)}
+          onPointerMove={onMove}
+          onPointerUp={onUp}
+          className="fixed h-3 w-3 rounded-[3px] border-2 border-[#6965db] bg-white shadow"
+        />
+      ))}
+
+      {/* Floating crop toolbar */}
+      <div
+        style={{ left: barLeft, top: barTop }}
+        onPointerDown={(e) => e.stopPropagation()}
+        className={`fixed flex items-center gap-1 rounded-xl border px-2 py-1 shadow-xl ${isDark ? 'border-[#34343f] bg-[#232329] text-slate-100' : 'border-[#e6e6ef] bg-white text-slate-800'}`}
+      >
+        <span className="px-1 text-[11px] font-semibold text-[#6965db]">Crop</span>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(null)}>Free</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(1)}>1:1</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(16 / 9)}>16:9</button>
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(4 / 3)}>4:3</button>
+        <div className={`mx-0.5 h-4 w-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+        <button type="button" className={btnCls} onClick={() => applyAspectPreset(null)}>Reset</button>
+        <button
+          type="button"
+          className="cursor-pointer rounded-md bg-[#6965db] px-2.5 py-1 text-[11px] font-semibold text-white hover:bg-[#5b57cf]"
+          onClick={() => commitCrop(draftCrop, true)}
+        >
+          Done
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel, onReplaceImage, onMediaToast }: CanvasStageProps) {
+  const { activePageId, elements, selectedIds, theme, wireframeTheme, gridMode, pageBackground, sketchMode, canvasFont, croppingElementId, setCroppingElementId } = useBoardStore(useShallow((state) => ({
     activePageId: state.activePageId,
     elements: state.elements,
     selectedIds: state.selectedIds,
     theme: state.theme,
+    wireframeTheme: state.wireframeTheme,
     gridMode: state.gridMode,
     pageBackground: state.pageBackground,
     sketchMode: state.sketchMode,
     canvasFont: state.canvasFont,
+    croppingElementId: state.croppingElementId,
+    setCroppingElementId: state.setCroppingElementId,
   })));
   const activeFontFamily = useMemo(
     () => HAND_FONTS.find((font) => font.id === canvasFont)?.family || HAND_FONTS[0].family,
@@ -154,6 +366,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     };
   }, [anchorsFor]);
   const sketchRef = useRef(sketchMode);
+  const wfThemeRef = useRef<WireframeTheme>(wireframeTheme);
   const fastRenderRef = useRef(false);
 
   // Hot-path mutable refs — mutated directly during pointermove/wheel/pinch with ZERO React re-renders
@@ -176,7 +389,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number } | null>(null);
   const spacePanRef = useRef(false);
   const [spacePanning, setSpacePanning] = useState(false);
-  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null; tableCell?: { row: number; col: number } } | null>(null);
+  const textSessionRef = useRef<{ pageId: string; element: CanvasElement; isNew: boolean; returnFocus: HTMLElement | null; tableCell?: { row: number; col: number }; textSlot?: TextSlot } | null>(null);
   const pointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
   const pointerTypeRef = useRef<string | null>(null);
   const pinchRef = useRef<any>(null);
@@ -452,13 +665,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     selRef.current = selectedIds;
     themeRef.current = theme;
     sketchRef.current = sketchMode;
+    wfThemeRef.current = wireframeTheme;
     gridRef.current = gridMode;
     bgRef.current = pageBackground;
     fontRef.current = activeFontFamily;
     editingRef.current = editingId;
     markDirty();
     updateZoomPreview(camRef.current.zoom);
-  }, [activePageId, elements, selectedIds, theme, sketchMode, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
+  }, [activePageId, elements, selectedIds, theme, sketchMode, wireframeTheme, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
 
   // Camera movement updates the canvas without subscribing the editor chrome
   // to the camera object. The zoom readout selects only the rounded percent.
@@ -478,7 +692,11 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const inkCanvas = inkCanvasRef.current;
     const inkContext = inkCanvas?.getContext('2d');
     if (!native || !inkCanvas || !inkContext) return;
-    const renderOptions = { sketchMode: false, fastRender: false };
+    const renderOptions: { sketchMode: boolean; fastRender: boolean; wireframeTheme: WireframeTheme } = {
+      sketchMode: false,
+      fastRender: false,
+      wireframeTheme: wfThemeRef.current,
+    };
     const ctx: CanvasRenderingContext2D & DrawingContext = Object.assign(native, { renderOptions });
     let mounted = true;
     let loadingMidFi = false;
@@ -521,6 +739,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const render = () => {
       renderOptions.sketchMode = sketchRef.current;
       renderOptions.fastRender = fastRenderRef.current;
+      renderOptions.wireframeTheme = wfThemeRef.current;
       const cam = camRef.current;
       if (cam !== lastViewport) {
         lastViewport = cam;
@@ -532,6 +751,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const curGrid = gridRef.current;
       const curBg = bgRef.current || (curTheme === 'dark' ? '#121215' : '#f8f9fa');
       const gridOnDark = isDarkColor(curBg);
+      const effectiveTheme = bgRef.current ? (gridOnDark ? 'dark' : 'light') : curTheme;
       const curFont = fontRef.current;
       const curEdit = editingRef.current;
       const interaction = interactRef.current;
@@ -541,7 +761,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         imageElements = committed;
         const sources = new Set<string>();
         for (const el of committed) {
-          if (el.type === 'image' && el.imageSrc && !el.hidden) sources.add(el.imageSrc);
+          if (el.hidden) continue;
+          if ((el.type === 'image' || el.type === 'embed') && el.imageSrc) sources.add(el.imageSrc);
+          else if (el.type === 'stamp') sources.add(getStickerDataUri(el.stampKind));
         }
         images.retainSources(sources);
       }
@@ -625,7 +847,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             ctx.clip();
           }
         }
-        drawElement(ctx, el, curEdit, curTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
+        drawElement(ctx, el, curEdit, effectiveTheme, curFont, undefined, { bounds: b, strokes: useCache ? strokeCache : undefined, images });
         if (clipChain.length > 0) ctx.restore();
       }
       ctx.restore();
@@ -871,7 +1093,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         inkContext.save();
         inkContext.translate(camera.x, camera.y);
         inkContext.scale(camera.zoom, camera.zoom);
-        drawElement(inkContext, ink, null, themeRef.current, fontRef.current, undefined, {
+        const inkTheme = bgRef.current ? (isDarkColor(bgRef.current) ? 'dark' : 'light') : themeRef.current;
+        drawElement(inkContext, ink, null, inkTheme, fontRef.current, undefined, {
           bounds: { x: ink.x, y: ink.y, w: ink.w, h: ink.h },
         });
         inkContext.restore();
@@ -916,25 +1139,29 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     isNew = false,
     returnFocus: HTMLElement | null = canvasRef.current,
     tableCell?: { row: number; col: number },
+    textSlot?: TextSlot,
   ) => {
     if (el.locked) return;
     const cell = el.type === 'table' ? (tableCell ?? { row: 0, col: 0 }) : undefined;
-    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus, tableCell: cell };
-    setEditingId(cell ? `${el.id}:${cell.row}:${cell.col}` : el.id);
+    const slot = !cell && !isNew ? (textSlot ?? getElementTextSlots(el)[0]) : undefined;
+    textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus, tableCell: cell, textSlot: slot };
+    setEditingId(cell ? `${el.id}:${cell.row}:${cell.col}` : slot ? `${el.id}::${slot.key}` : el.id);
     if (cell) {
       const td = el.tableData?.rows?.length ? el.tableData : createDefaultTableData('basic');
       setEditText(td.rows[cell.row]?.[cell.col] ?? '');
+    } else if (slot) {
+      setEditText(slot.value);
     } else {
       setEditText(el.text || '');
     }
   };
 
-  const finishEdit = (commit: boolean, restoreFocus = false, advanceTableCell?: 1 | -1) => {
+  const finishEdit = (commit: boolean, restoreFocus = false, advanceStep?: 1 | -1) => {
     const session = textSessionRef.current;
     if (!session) return;
     textSessionRef.current = null;
     setEditingId(null);
-    if (restoreFocus && !advanceTableCell) requestAnimationFrame(() => {
+    if (restoreFocus && !advanceStep) requestAnimationFrame(() => {
       (session.returnFocus?.isConnected ? session.returnFocus : canvasRef.current)?.focus();
     });
     const current = useBoardStore.getState();
@@ -952,15 +1179,36 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         el.id === session.element.id && !el.locked ? { ...el, tableData: nextTd, text: nextText } : el
       );
       current.setElements(nextEls, true);
-      if (advanceTableCell) {
+      if (advanceStep) {
         const updatedEl = nextEls.find((el) => el.id === session.element.id);
         const rowCount = rows.length;
         const colCount = rows[0]?.length || 1;
-        const linear = row * colCount + col + advanceTableCell;
+        const linear = row * colCount + col + advanceStep;
         if (updatedEl && linear >= 0 && linear < rowCount * colCount) {
           const nr = Math.floor(linear / colCount);
           const nc = linear % colCount;
           requestAnimationFrame(() => startEdit(updatedEl, false, session.returnFocus, { row: nr, col: nc }));
+        }
+      }
+      return;
+    }
+
+    if (session.textSlot) {
+      const nextText = session.textSlot.apply(editText);
+      const nextEls = current.elements.map((el) =>
+        el.id === session.element.id && !el.locked ? { ...el, text: nextText } : el
+      );
+      current.setElements(nextEls, true);
+      if (advanceStep) {
+        const updatedEl = nextEls.find((el) => el.id === session.element.id);
+        if (updatedEl) {
+          const nextSlots = getElementTextSlots(updatedEl);
+          if (nextSlots.length > 0) {
+            const curIdx = nextSlots.findIndex((s) => s.key === session.textSlot?.key);
+            const baseIdx = curIdx >= 0 ? curIdx : 0;
+            const nextSlot = nextSlots[(baseIdx + advanceStep + nextSlots.length) % nextSlots.length];
+            requestAnimationFrame(() => startEdit(updatedEl, false, session.returnFocus, undefined, nextSlot));
+          }
         }
       }
       return;
@@ -1230,8 +1478,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       ...(startSnap ? { startBind: startSnap.bind } : {}),
       ...(store.tool === 'line' ? { arrowHead: 'none' } : {}),
       ...(store.tool === 'frame' ? { text: `Frame ${frameCount}`, fill: 'transparent' } : {}),
-      ...(store.tool === 'swimlane' ? { text: 'Lane 1\nLane 2', swimlaneOrientation: 'horizontal', fill: '#eff6ff', stroke: '#6366f1', strokeStyle: 'dashed', radius: 12 } : {}),
-      ...(store.tool === 'table' && defaultTable ? { tableData: defaultTable, text: tableDataToText(defaultTable), fill: '#ffffff', stroke: '#cbd5e1', radius: 8 } : {}),
+      ...(store.tool === 'swimlane' ? { text: 'Lane 1\nLane 2', swimlaneOrientation: 'horizontal', fill: 'transparent', stroke: '#94a3b8', strokeStyle: 'dashed', radius: 12 } : {}),
+      ...(store.tool === 'table' && defaultTable ? { tableData: defaultTable, text: tableDataToText(defaultTable), fill: 'transparent', stroke: '#94a3b8', radius: 8 } : {}),
     });
     elsRef.current = [...store.elements, el];
     markDirty();
@@ -1442,7 +1690,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
           if (h.includes('s')) nh = Math.max(24, wy - o.y);
           if (h.includes('w')) { const right = o.x + o.w; nx = Math.min(right - 24, wx); nw = right - nx; }
           if (h.includes('n')) { const bot = o.y + o.h; ny = Math.min(bot - 24, wy); nh = bot - ny; }
-          if (mods.shift && h.length === 2 && o.w > 0 && o.h > 0) {
+          const lockAspect = el.type === 'image' ? !mods.shift : mods.shift;
+          if (lockAspect && h.length === 2 && o.w > 0 && o.h > 0) {
             const ratio = o.w / o.h;
             if (Math.abs(nw - o.w) >= Math.abs(nh - o.h)) {
               nh = Math.max(24, Math.round(nw / ratio));
@@ -1686,8 +1935,12 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
 
   const editingElement = textSessionRef.current?.element;
   const editingTableCell = textSessionRef.current?.tableCell;
+  const editingSlot = textSessionRef.current?.textSlot;
   const editorAnchor = (() => {
     if (!editingElement) return null;
+    if (editingSlot) {
+      return worldToScreen(editingSlot.x, editingSlot.y, camRef.current);
+    }
     if (editingElement.type === 'table' && editingTableCell) {
       const b = getBounds(editingElement);
       const rows = editingElement.tableData?.rows?.length ? editingElement.tableData.rows : createDefaultTableData('basic').rows;
@@ -1725,6 +1978,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
 
   useImperativeHandle(ref, () => ({
     center: () => screenToWorld(window.innerWidth / 2, window.innerHeight / 2, camRef.current),
+    screenToWorld: (sx: number, sy: number) => screenToWorld(sx, sy, camRef.current),
     fitContent,
     centerOn,
     zoomBy,
@@ -1734,6 +1988,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     cancelTransient: () => {
       cancelGesture();
       finishEdit(false);
+      useBoardStore.getState().setCroppingElementId(null);
       if (wheelSyncTimerRef.current !== null) window.clearTimeout(wheelSyncTimerRef.current);
       wheelSyncTimerRef.current = null;
       wheelPageRef.current = null;
@@ -1799,17 +2054,150 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         onDragOver={(e) => {
           if (
             e.dataTransfer.types.includes('application/x-wireboard-wf') ||
+            e.dataTransfer.types.includes('application/x-wireboard-block') ||
             e.dataTransfer.types.includes('application/x-wireboard-icon') ||
             e.dataTransfer.types.includes('application/x-wireboard-shape') ||
             e.dataTransfer.types.includes('application/x-wireboard-note') ||
             e.dataTransfer.types.includes('application/x-wireboard-stamp') ||
-            e.dataTransfer.types.includes('application/x-wireboard-sticky-variant')
+            e.dataTransfer.types.includes('application/x-wireboard-sticky-variant') ||
+            e.dataTransfer.types.includes('application/x-wireboard-media-asset')
           ) {
             e.preventDefault();
             e.dataTransfer.dropEffect = 'copy';
           }
         }}
         onDrop={async (e) => {
+          const blockId = e.dataTransfer.getData('application/x-wireboard-block');
+          if (blockId) {
+            e.preventDefault();
+            const current = useBoardStore.getState();
+            const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+            let element: CanvasElement | null = null;
+            if (blockId === 'table-basic' || blockId === 'table-matrix' || blockId === 'table-journey') {
+              const preset = blockId === 'table-matrix' ? 'matrix' : blockId === 'table-journey' ? 'journey' : 'basic';
+              const td = createDefaultTableData(preset);
+              const dw = preset === 'basic' ? 420 : 540;
+              const dh = preset === 'basic' ? 180 : 220;
+              element = makeEl('table', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', radius: 8, tableData: td, text: tableDataToText(td),
+              });
+            } else if (blockId === 'swimlane-h' || blockId === 'swimlane-v') {
+              const orientation = blockId === 'swimlane-v' ? 'vertical' : 'horizontal';
+              const dw = orientation === 'vertical' ? 760 : 840;
+              const dh = orientation === 'vertical' ? 480 : 440;
+              element = makeEl('swimlane', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', strokeStyle: 'dashed', radius: 12,
+                swimlaneOrientation: orientation,
+                text: orientation === 'vertical' ? 'Discovery\nDesign\nBuild' : 'User\nSystem',
+              });
+            } else if (blockId.startsWith('frame-')) {
+              const dims: Record<string, [number, number, string]> = {
+                'frame-mobile': [390, 844, 'Mobile'],
+                'frame-tablet': [768, 1024, 'Tablet'],
+                'frame-desktop': [1440, 900, 'Desktop'],
+                'frame-slide': [1280, 720, 'Slide'],
+              };
+              const [dw, dh, prefix] = dims[blockId] ?? [390, 844, 'Frame'];
+              const n = current.elements.filter((x) => x.type === 'frame').length + 1;
+              element = makeEl('frame', {
+                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
+                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
+                w: dw, h: dh, fill: 'transparent', radius: 12, text: `${prefix} ${n}`,
+              });
+            } else if (blockId === 'pin') {
+              const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+              element = makeEl('pin', {
+                x: snapVal(Math.round(w.x - 14), current.snapToGrid),
+                y: snapVal(Math.round(w.y - 14), current.snapToGrid),
+                w: 28, h: 28, stroke: '#ffffff', fill: '#4f46e5', fontSize: 12, pinNumber: maxPin + 1, text: 'Spec note',
+              });
+            } else if (blockId === 'callout') {
+              element = makeEl('callout', {
+                x: snapVal(Math.round(w.x - 110), current.snapToGrid),
+                y: snapVal(Math.round(w.y - 48), current.snapToGrid),
+                w: 220, h: 96, stroke: current.style.stroke, fill: '#fef9c3', radius: 12, text: 'Callout note',
+              });
+            }
+            if (element) {
+              const next = [...current.elements, element];
+              enforceFrameZOrder(next);
+              current.setElements(next, true);
+              current.setSelectedIds([element.id]);
+              current.setTool('select');
+            }
+            return;
+          }
+          const mediaPayload = e.dataTransfer.getData('application/x-wireboard-media-asset');
+          if (mediaPayload) {
+            e.preventDefault();
+            try {
+              const asset = JSON.parse(mediaPayload) as { src: string; assetId?: string; name?: string; naturalWidth?: number; naturalHeight?: number };
+              if (!asset?.src) return;
+              const current = useBoardStore.getState();
+              const w = screenToWorld(e.clientX, e.clientY, camRef.current);
+              const hit = topmostElementAt(current.elements, w, camRef.current.zoom);
+              if (hit && !hit.locked && (hit.type === 'wf-image' || hit.type === 'placeholder' || hit.type === 'wf-avatar')) {
+                const nextEls = current.elements.map((el) =>
+                  el.id === hit.id
+                    ? {
+                        ...el,
+                        type: 'image',
+                        imageSrc: asset.src,
+                        imageAssetId: asset.assetId,
+                        imageNaturalWidth: asset.naturalWidth,
+                        imageNaturalHeight: asset.naturalHeight,
+                        imageFit: 'cover' as const,
+                        imageMask: hit.type === 'wf-avatar' ? ('circle' as const) : el.imageMask,
+                        imageCrop: undefined,
+                        text: asset.name || el.text,
+                      }
+                    : el,
+                );
+                current.setElements(nextEls, true);
+                current.setSelectedIds([hit.id]);
+                current.setTool('select');
+                onMediaToast?.('Filled placeholder with image');
+                return;
+              }
+              const sized = computeInitialImageSize(asset.naturalWidth || 320, asset.naturalHeight || 220);
+              const ex = snapVal(Math.round(w.x - sized.w / 2), current.snapToGrid);
+              const ey = snapVal(Math.round(w.y - sized.h / 2), current.snapToGrid);
+              const element = makeEl('image', {
+                x: ex,
+                y: ey,
+                w: sized.w,
+                h: sized.h,
+                imageSrc: asset.src,
+                imageAssetId: asset.assetId,
+                imageNaturalWidth: asset.naturalWidth,
+                imageNaturalHeight: asset.naturalHeight,
+                imageFit: 'cover',
+                stroke: 'transparent',
+                fill: 'transparent',
+                radius: 8,
+                text: asset.name || 'Image',
+              });
+              const targetFrame = [...current.elements].reverse().find((el) => {
+                if (el.type !== 'frame' || el.hidden || el.locked) return false;
+                const b = getBounds(el);
+                return w.x >= b.x && w.x <= b.x + b.w && w.y >= b.y && w.y <= b.y + b.h;
+              });
+              if (targetFrame) element.parentFrameId = targetFrame.id;
+              const next = [...current.elements, element];
+              enforceFrameZOrder(next);
+              if (targetFrame) applyAutoLayout(next);
+              current.setElements(next, true);
+              current.setSelectedIds([element.id]);
+              current.setTool('select');
+            } catch {
+              // Ignore malformed media payload
+            }
+            return;
+          }
           const stampId = e.dataTransfer.getData('application/x-wireboard-stamp');
           if (stampId && STAMP_PRESET_BY_ID[stampId as keyof typeof STAMP_PRESET_BY_ID]) {
             e.preventDefault();
@@ -1824,12 +2212,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               w: stPreset.w,
               h: stPreset.h,
               fill: stPreset.fill,
-              stroke: stPreset.stroke,
-              textColor: stPreset.textColor,
+              stroke: 'transparent',
               stampKind: stPreset.id,
-              text: stPreset.label,
-              rotation: stPreset.rotation ?? 0,
-              fontSize: stPreset.shape === 'circle' ? 16 : 12,
+              text: stPreset.text,
+              fontSize: 12,
               fontWeight: 'bold',
             });
             const targetFrame = [...current.elements].reverse().find((el) => {
@@ -1970,7 +2356,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               y: ey,
               w: def.w,
               h: def.h,
-              fill: def.defaultFill || '#ffffff',
+              fill: def.defaultFill || 'transparent',
               text: def.text,
             });
             // If dropped inside an unlocked Frame, adopt into that Frame
@@ -1997,6 +2383,15 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         onDoubleClick={(e) => {
           const w = screenToWorld(e.clientX, e.clientY, camRef.current);
           const hit = topmostElementAt(elsRef.current, w, camRef.current.zoom, true);
+          if (hit && hit.type === 'image' && !hit.locked) {
+            useBoardStore.getState().setSelectedIds([hit.id]);
+            useBoardStore.getState().setCroppingElementId(hit.id);
+            return;
+          }
+          if (hit && hit.type === 'embed' && hit.linkUrl && !e.altKey) {
+            window.open(hit.linkUrl, '_blank', 'noopener,noreferrer');
+            return;
+          }
           if (!hit || !isEditableText(hit)) return;
           if (hit.type === 'table') {
             const b = getBounds(hit);
@@ -2006,6 +2401,11 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             const col = Math.max(0, Math.min(colCount - 1, Math.floor(((w.x - b.x) / Math.max(1, b.w)) * colCount)));
             const row = Math.max(0, Math.min(rowCount - 1, Math.floor(((w.y - b.y) / Math.max(1, b.h)) * rowCount)));
             startEdit(hit, false, canvasRef.current, { row, col });
+            return;
+          }
+          const slot = hitTestTextSlot(hit, w.x, w.y);
+          if (slot) {
+            startEdit(hit, false, canvasRef.current, undefined, slot);
             return;
           }
           startEdit(hit);
@@ -2040,6 +2440,89 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         {selectedCount === 1 && selectedEl ? `Selected ${elementLabel(selectedEl)}` : `${selectedCount} elements selected`}
       </p>
       {editingId && editorAnchor && (() => {
+        const effectiveDark = pageBackground ? isDarkColor(pageBackground) : isDark;
+        if (editingSlot && editingElement) {
+          const zoom = camRef.current.zoom;
+          const slotW = Math.max(64, Math.min(window.innerWidth - 16, Math.round(editingSlot.w * zoom)));
+          const slotH = Math.max(editingSlot.multiline ? 44 : 26, Math.min(window.innerHeight - 16, Math.round(editingSlot.h * zoom)));
+          const fontSizePx = Math.max(10, Math.min(36, Math.round((editingSlot.fontSize || 12) * zoom)));
+          let bg = effectiveDark ? '#232329' : '#ffffff';
+          let fg = effectiveDark ? '#f8fafc' : '#0f172a';
+          if (editingElement.type.startsWith('wf-')) {
+            const pal = resolveWireframePalette(editingElement, effectiveDark, wireframeTheme);
+            if (editingSlot.tone === 'accent') {
+              bg = pal.accent;
+              fg = pal.onAccent;
+            } else if (editingSlot.tone === 'dark') {
+              bg = effectiveDark ? '#18181d' : '#0f172a';
+              fg = '#f8fafc';
+            } else if (editingElement.fill && editingElement.fill !== 'transparent') {
+              bg = editingElement.fill;
+              fg = editingElement.textColor && editingElement.textColor !== 'transparent'
+                ? editingElement.textColor
+                : getContrastTextColor(bg, '#f8fafc', '#0f172a');
+            } else {
+              bg = pal.surface;
+              fg = pal.fg;
+            }
+          } else if (editingSlot.tone === 'dark') {
+            bg = '#0f172a';
+            fg = '#f8fafc';
+          }
+          const sharedStyle: React.CSSProperties = {
+            left: Math.max(8, Math.min(editorAnchor.x, window.innerWidth - slotW - 8)),
+            top: Math.max(8, Math.min(editorAnchor.y, window.innerHeight - slotH - 8)),
+            width: slotW,
+            height: slotH,
+            fontFamily: editingElement.fontFamily || activeFontFamily,
+            fontSize: `${fontSizePx}px`,
+            fontWeight: editingSlot.fontWeight || 500,
+            textAlign: editingSlot.align || 'left',
+            backgroundColor: bg,
+            color: fg,
+          };
+          const handleSlotKeyDown = (e: React.KeyboardEvent<HTMLInputElement | HTMLTextAreaElement>) => {
+            if (e.key === 'Tab') {
+              e.preventDefault();
+              e.stopPropagation();
+              finishEdit(true, false, e.shiftKey ? -1 : 1);
+            } else if (e.key === 'Escape') {
+              e.preventDefault();
+              e.stopPropagation();
+              finishEdit(false, true);
+            } else if (e.key === 'Enter' && (!editingSlot.multiline || e.metaKey || e.ctrlKey)) {
+              e.preventDefault();
+              e.stopPropagation();
+              finishEdit(true, true);
+            }
+          };
+          return editingSlot.multiline ? (
+            <textarea
+              autoFocus
+              aria-label={editingSlot.label}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => finishEdit(true)}
+              onKeyDown={handleSlotKeyDown}
+              style={sharedStyle}
+              className="fixed z-50 resize-none rounded-md border-2 border-[#6965db] px-1.5 py-0.5 leading-snug shadow-lg outline-none"
+            />
+          ) : (
+            <input
+              type="text"
+              autoFocus
+              aria-label={editingSlot.label}
+              value={editText}
+              onChange={(e) => setEditText(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              onBlur={() => finishEdit(true)}
+              onKeyDown={handleSlotKeyDown}
+              style={sharedStyle}
+              className="fixed z-50 rounded-md border-2 border-[#6965db] px-1.5 py-0.5 leading-snug shadow-lg outline-none"
+            />
+          );
+        }
         const isSticky = editingElement?.type === 'sticky';
         const isTableCell = editingElement?.type === 'table' && Boolean(editingTableCell);
         const isCodeBlock = editingElement?.type === 'code-block';
@@ -2069,17 +2552,22 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             : isCodeBlock
               ? Math.max(140, Math.min(window.innerHeight - 16, Math.round((editingElement?.h || 180) * zoom)))
               : undefined;
+        const isMinimalSticky = isSticky && (editingElement?.stickyVariant === 'minimal' || editingElement?.stickyVariant === 'outline');
         const stickyBg = isSticky
-          ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a')
+          ? (isMinimalSticky
+              ? (effectiveDark ? '#232329' : '#ffffff')
+              : (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#fef08a'))
           : isCodeBlock
-            ? '#0f172a'
+            ? (editingElement?.fill && editingElement.fill !== 'transparent' ? editingElement.fill : '#0f172a')
             : undefined;
         const stickyText = isSticky && stickyBg
           ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
               ? editingElement.textColor
               : getContrastTextColor(stickyBg, '#f8fafc', '#1e293b'))
-          : isCodeBlock
-            ? '#e2e8f0'
+          : isCodeBlock && stickyBg
+            ? (editingElement?.textColor && editingElement.textColor !== 'transparent'
+                ? editingElement.textColor
+                : getContrastTextColor(stickyBg, '#e2e8f0', '#0f172a'))
             : undefined;
         return (
           <textarea
@@ -2213,6 +2701,71 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                   <span>Duplicate</span>
                   <span className="opacity-50">Ctrl+D</span>
                 </button>
+                {selList.length === 1 && selList[0].type === 'image' && !selList[0].locked && (() => {
+                  const img = selList[0];
+                  return (
+                    <>
+                      <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        setContextMenu(null);
+                        onReplaceImage?.(img.id);
+                      }}>
+                        <span>Replace Image...</span>
+                      </button>
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        st.setCroppingElementId(img.id);
+                        setContextMenu(null);
+                      }}>
+                        <span>Crop Image</span>
+                      </button>
+                      {img.imageNaturalWidth && img.imageNaturalHeight && (
+                        <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                          const ratio = img.imageNaturalWidth! / Math.max(1, img.imageNaturalHeight!);
+                          const nh = Math.max(24, Math.round(img.w / ratio));
+                          st.setElements(st.elements.map((el) => (el.id === img.id ? { ...el, h: nh, imageCrop: undefined } : el)), true);
+                          setContextMenu(null);
+                        }}>
+                          <span>Reset Aspect Ratio</span>
+                        </button>
+                      )}
+                      <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                        const nextFilter = img.imageFilter === 'grayscale' ? 'none' : 'grayscale';
+                        st.setElements(st.elements.map((el) => (el.id === img.id ? { ...el, imageFilter: nextFilter } : el)), true);
+                        setContextMenu(null);
+                      }}>
+                        <span>{img.imageFilter === 'grayscale' ? 'Restore Color' : 'Lo-Fi Grayscale'}</span>
+                      </button>
+                      {img.imageSrc && (
+                        <>
+                          <button type="button" role="menuitem" className={itemCls} onClick={async () => {
+                            setContextMenu(null);
+                            const ok = await copyImageToClipboard(img.imageSrc!);
+                            onMediaToast?.(ok ? 'Image copied to clipboard' : 'Could not copy image');
+                          }}>
+                            <span>Copy Image</span>
+                          </button>
+                          <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                            downloadImageSrc(img.imageSrc!, img.text || 'image');
+                            setContextMenu(null);
+                          }}>
+                            <span>Download Image</span>
+                          </button>
+                        </>
+                      )}
+                    </>
+                  );
+                })()}
+                {selList.length === 1 && selList[0].type === 'embed' && selList[0].linkUrl && (
+                  <>
+                    <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
+                    <button type="button" role="menuitem" className={itemCls} onClick={() => {
+                      window.open(selList[0].linkUrl, '_blank', 'noopener,noreferrer');
+                      setContextMenu(null);
+                    }}>
+                      <span>Open Embed Link</span>
+                    </button>
+                  </>
+                )}
                 <div className={`my-0.5 h-px ${isDark ? 'bg-[#34343f]' : 'bg-[#e6e6ef]'}`} />
                 <button type="button" role="menuitem" className={itemCls} onClick={() => {
                   const res = wrapSelectionInFrame(st.elements, selSet);
@@ -2251,7 +2804,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                       const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
                       setContextMenu(null);
                       const { exportElementsToPng } = await import('../utils/exportPng');
-                      const blob = await exportElementsToPng(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
+                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
+                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
+                      const blob = await exportElementsToPng(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
@@ -2267,7 +2822,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                       const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
                       setContextMenu(null);
                       const { exportElementsToSvg } = await import('../utils/exportSvg');
-                      const svg = exportElementsToSvg(subset, { theme: st.theme, font: activeFontFamily, sketchMode: st.sketchMode });
+                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
+                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
+                      const svg = exportElementsToSvg(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
                       const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
@@ -2368,6 +2925,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         </div>
       )}
 
+      {croppingElementId && selectedEl && selectedEl.id === croppingElementId && selectedEl.type === 'image' && !selectedEl.locked && (
+        <ImageCropOverlay
+          element={selectedEl}
+          isDark={isDark}
+          onDone={() => setCroppingElementId(null)}
+        />
+      )}
     </>
   );
 });
