@@ -91,4 +91,8 @@ export function applyThemeToDocument(theme: ThemeMode) {
   const root = document.documentElement;
   root.dataset.theme = theme;
   root.style.colorScheme = theme;
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', theme === 'dark' ? '#121215' : '#f8f9fa');
+  }
 }

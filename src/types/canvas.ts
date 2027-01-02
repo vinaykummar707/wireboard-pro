@@ -32,9 +32,11 @@ export type RenderMode = 'clean' | 'sketch' | 'blueprint' | 'xray' | 'skeleton' 
 export type HandFontId = 'patrick' | 'caveat' | 'architects' | 'kalam' | 'indie' | 'sans' | 'mono';
 export type TextAlign = 'left' | 'center' | 'right';
 export type VerticalAlign = 'top' | 'middle' | 'bottom';
-export type FontWeight = 'normal' | 'bold';
+export type FontWeight = 'normal' | 'medium' | 'semibold' | 'bold';
 export type FontStyle = 'normal' | 'italic';
 export type TextDecoration = 'none' | 'underline' | 'line-through';
+export type TextTransform = 'none' | 'uppercase' | 'capitalize' | 'lowercase';
+export type TextOverflow = 'visible' | 'clip' | 'ellipsis';
 export type CalloutTail = 'bl' | 'br' | 'tl' | 'tr';
 export type StickyVariant = 'classic' | 'taped' | 'pinned' | 'lined' | 'minimal' | 'outline';
 export type StampKind =
@@ -189,6 +191,10 @@ export interface CanvasElement {
   textAlign?: TextAlign;
   verticalAlign?: VerticalAlign;
   lineHeight?: number;
+  textTransform?: TextTransform;
+  letterSpacing?: number;
+  paragraphSpacing?: number;
+  textOverflow?: TextOverflow;
   rotation?: number;
   flipX?: boolean;
   flipY?: boolean;
@@ -273,6 +279,10 @@ export interface StyleState {
   textAlign?: TextAlign;
   verticalAlign?: VerticalAlign;
   lineHeight?: number;
+  textTransform?: TextTransform;
+  letterSpacing?: number;
+  paragraphSpacing?: number;
+  textOverflow?: TextOverflow;
   calloutTail?: CalloutTail;
   stickyVariant?: StickyVariant;
   textColor?: string;

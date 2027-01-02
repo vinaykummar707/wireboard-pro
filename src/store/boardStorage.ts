@@ -63,7 +63,7 @@ function sanitizeElement(value: unknown, mediaAssets?: Record<string, string>): 
       h: Math.max(0.05, Math.min(1, crop.h)),
     };
   }
-  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize', 'pinNumber', 'lineHeight', 'rotation', 'imageNaturalWidth', 'imageNaturalHeight'] as const) {
+  for (const key of ['x2', 'y2', 'strokeWidth', 'opacity', 'radius', 'fontSize', 'pinNumber', 'lineHeight', 'letterSpacing', 'paragraphSpacing', 'rotation', 'imageNaturalWidth', 'imageNaturalHeight'] as const) {
     const value = raw[key];
     if (num(value)) el[key] = value;
   }
@@ -74,9 +74,11 @@ function sanitizeElement(value: unknown, mediaAssets?: Record<string, string>): 
   setOption('arrowHead', option(raw.arrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']));
   setOption('startArrowHead', option(raw.startArrowHead, ['none', 'arrow', 'double', 'dot', 'diamond']));
   setOption('connectorStyle', option(raw.connectorStyle, ['straight', 'curved', 'elbow']));
-  setOption('fontWeight', option(raw.fontWeight, ['normal', 'bold']));
+  setOption('fontWeight', option(raw.fontWeight, ['normal', 'medium', 'semibold', 'bold']));
   setOption('fontStyle', option(raw.fontStyle, ['normal', 'italic']));
   setOption('textDecoration', option(raw.textDecoration, ['none', 'underline', 'line-through']));
+  setOption('textTransform', option(raw.textTransform, ['none', 'uppercase', 'capitalize', 'lowercase']));
+  setOption('textOverflow', option(raw.textOverflow, ['visible', 'clip', 'ellipsis']));
   setOption('textAlign', option(raw.textAlign, ['left', 'center', 'right']));
   setOption('verticalAlign', option(raw.verticalAlign, ['top', 'middle', 'bottom']));
   setOption('calloutTail', option(raw.calloutTail, ['bl', 'br', 'tl', 'tr']));

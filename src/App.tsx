@@ -35,6 +35,8 @@ import {
 import { useShallow } from 'zustand/react/shallow';
 import { BoardActionDialog, type BoardAction } from './components/BoardActionDialog';
 import { DrawingDock } from './components/DrawingDock';
+import { PwaManager } from './components/PwaManager';
+import { usePwa, usePwaLaunchQueue } from './pwa/usePwa';
 import { ElementInspector } from './components/ElementInspector';
 import { LayersPanel } from './components/LayersPanel';
 import { PageMenu } from './components/PageMenu';
@@ -233,6 +235,8 @@ export default function App() {
   const selectedCount = useBoardStore((state) => state.selectedIds.length);
   const pageCount = useBoardStore((state) => state.pages.length);
   const [bgHexDraft, setBgHexDraft] = useState('');
+  const [iosInstallOpen, setIosInstallOpen] = useState(false);
+  const pwa = usePwa();
 
   const fitContent = useCallback(() => stageRef.current?.fitContent(), []);
   const updateZoomPreview = useCallback((zoom: number) => {
@@ -1154,6 +1158,35 @@ export default function App() {
     notify('Board restored');
   };
 
+  const triggerPwaInstall = useCallback(async () => {
+    const outcome = await pwa.promptInstall();
+    if (outcome === 'accepted') {
+      notify('Installing WireBoard Pro…');
+    } else if (outcome === 'ios') {
+      setIosInstallOpen(true);
+    }
+  }, [pwa, notify]);
+
+  usePwaLaunchQueue((file) => {
+    setExportOpen(true);
+    void chooseBackup(file);
+  });
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const action = params.get('action');
+    if (!action) return;
+    if (action === 'new-page') {
+      useBoardStore.getState().addPage();
+      notify('New page created');
+    } else if (action === 'export') {
+      setExportOpen(true);
+    }
+    params.delete('action');
+    const nextQuery = params.toString();
+    const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ''}${window.location.hash}`;
+    window.history.replaceState({}, '', cleanUrl);
+  }, [notify]);
 
   useLayoutEffect(() => {
     applyThemeToDocument(theme);
@@ -1457,6 +1490,20 @@ export default function App() {
                       Cancel Restore
                     </AriaButton>
                   </div>
+                </div>
+              )}
+              {pwa.canInstall && (
+                <div className="border-t border-current/15 pt-2.5">
+                  <AriaButton
+                    onPress={() => {
+                      closeExport();
+                      void triggerPwaInstall();
+                    }}
+                    className="min-h-9 w-full gap-2 rounded-lg bg-[#6965db] px-3 text-xs font-semibold text-white"
+                  >
+                    <IconDownload size={15} stroke={2} aria-hidden="true" />
+                    <span>Install WireBoard Pro App</span>
+                  </AriaButton>
                 </div>
               )}
               <AriaButton onPress={closeExport} className={`min-h-8 rounded-lg px-2 text-xs ${hoverItem}`}>Close</AriaButton>
@@ -1888,6 +1935,8 @@ export default function App() {
             { id: 'act-snap', group: 'Canvas', label: store.snapToGrid ? 'Disable Snap to Grid' : 'Enable Snap to Grid', run: () => store.toggleSnap() },
             { id: 'act-grid', group: 'Canvas', label: 'Cycle Grid Style', run: () => store.cycleGrid() },
             { id: 'act-export', group: 'File', label: 'Export or restore board', run: () => setExportOpen(true) },
+            ...(pwa.canInstall ? [{ id: 'act-install-pwa', group: 'App', label: 'Install WireBoard Pro (Offline App)', run: () => { void triggerPwaInstall(); } }] : []),
+            ...(pwa.updateAvailable ? [{ id: 'act-update-pwa', group: 'App', label: 'Update WireBoard Pro Now', run: () => { void pwa.applyUpdate(); } }] : []),
             ...STARTER_FLOWS.map((flow) => ({
               id: `tpl-${flow.id}`, group: 'Flow', label: `Start from ${flow.command}`,
               run: () => requestPageAction({ kind: 'template', flow }, libraryRef.current),
@@ -2147,6 +2196,14 @@ export default function App() {
           </div>
         );
       })()}
+      <PwaManager
+        pwa={pwa}
+        island={island}
+        hoverItem={hoverItem}
+        iosGuideOpen={iosInstallOpen}
+        onCloseIosGuide={() => setIosInstallOpen(false)}
+        notify={notify}
+      />
       {toast && (
         <div role="status" aria-live="polite" className="pointer-events-none fixed top-20 left-1/2 z-50 -translate-x-1/2 rounded-xl bg-[#1b1b1f] px-4 py-2 text-xs font-semibold text-white shadow-lg">{toast}</div>
       )}

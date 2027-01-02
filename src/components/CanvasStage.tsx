@@ -6,7 +6,9 @@ import { makeEl } from '../data/templates';
 import { createDefaultTableData, NOTE_PRESET_BY_ID, STAMP_PRESET_BY_ID, tableDataToText } from '../data/notes';
 import { getStickerDataUri } from '../data/stickers';
 import { getAnchorPoint, getBounds, getConnectorMidpoint, indexConnectorAnchors, isEditableText, LABELED_SHAPE_TYPES, nearestConnectorAnchor, normalizeBox, screenToWorld, snapVal, syncBoundConnectors, topmostElementAt, worldToScreen } from '../utils/geometry';
-import { drawElement, roundRectPath, wrapTextLines, type DrawingContext } from '../utils/renderer';
+import { drawElement, roundRectPath, type DrawingContext } from '../utils/renderer';
+import { handleRichTextKeyDown, hitTestRichText, isDirectRichEditableElement, measureRichTextHeight, resolveFontWeightNum, toggleCheckboxAtLine } from '../utils/richText';
+import { InlineRichTextEditor } from './InlineRichTextEditor';
 import { CanvasImageCache } from '../utils/canvasImageCache';
 import { eraseAlongPath, eraseAtPoint } from '../utils/eraseSweep';
 import { prepareAlignmentGuides } from '../utils/alignmentGuides';
@@ -1150,25 +1152,71 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     returnFocus: HTMLElement | null = canvasRef.current,
     tableCell?: { row: number; col: number },
     textSlot?: TextSlot,
+    initialChar?: string,
   ) => {
     if (el.locked) return;
     const cell = el.type === 'table' ? (tableCell ?? { row: 0, col: 0 }) : undefined;
-    const slot = !cell && !isNew ? (textSlot ?? getElementTextSlots(el)[0]) : undefined;
+    const slot = !cell && !isNew && initialChar === undefined ? (textSlot ?? getElementTextSlots(el)[0]) : undefined;
     textSessionRef.current = { pageId: useBoardStore.getState().activePageId, element: el, isNew, returnFocus, tableCell: cell, textSlot: slot };
     setEditingId(cell ? `${el.id}:${cell.row}:${cell.col}` : slot ? `${el.id}::${slot.key}` : el.id);
     if (cell) {
       const td = el.tableData?.rows?.length ? el.tableData : createDefaultTableData('basic');
-      setEditText(td.rows[cell.row]?.[cell.col] ?? '');
+      setEditText(initialChar !== undefined ? initialChar : (td.rows[cell.row]?.[cell.col] ?? ''));
     } else if (slot) {
       setEditText(slot.value);
+    } else if (initialChar !== undefined) {
+      setEditText(initialChar);
     } else {
       setEditText(el.text || '');
     }
   };
 
-  const finishEdit = (commit: boolean, restoreFocus = false, advanceStep?: 1 | -1) => {
+  const computeAutoGrowHeight = (el: CanvasElement, textVal: string): number => {
+    if (el.type !== 'text' && el.type !== 'sticky') return el.h;
+    if (el.textOverflow && el.textOverflow !== 'visible') return el.h;
+    const ctx = canvasRef.current?.getContext('2d');
+    if (!ctx) return el.h;
+    const fsz = el.fontSize || (el.type === 'sticky' ? 14 : 18);
+    const lh = fsz * (el.lineHeight || (el.type === 'sticky' ? 1.38 : 1.28));
+    const fam = el.fontFamily || activeFontFamily;
+    const fw = resolveFontWeightNum(el.fontWeight, el.type === 'sticky' ? 500 : 600);
+    const fs = el.fontStyle === 'italic' ? 'italic ' : '';
+    ctx.save();
+    ctx.font = `${fs}${fw} ${fsz}px ${fam}`;
+    const padX = el.type === 'sticky' ? 32 : 4;
+    const padY = el.type === 'sticky' ? 32 : 8;
+    const textH = measureRichTextHeight(ctx, textVal, Math.max(40, Math.abs(el.w) - padX), lh, {
+      fontSize: fsz,
+      fontWeight: fw,
+      fontStyle: el.fontStyle,
+      fontFamily: fam,
+      textTransform: el.textTransform,
+      letterSpacing: el.letterSpacing,
+      paragraphSpacing: el.paragraphSpacing,
+    });
+    ctx.restore();
+    const neededH = Math.ceil(textH + padY);
+    return neededH > el.h ? neededH : el.h;
+  };
+
+  const handleInlineRichChange = (nextMd: string) => {
+    setEditText(nextMd);
+    const session = textSessionRef.current;
+    if (!session || session.isNew) return;
+    const el = session.element;
+    if (el.type !== 'text' && el.type !== 'sticky') return;
+    const nextH = computeAutoGrowHeight(el, nextMd);
+    if (nextH !== el.h) {
+      session.element = { ...el, h: nextH };
+      elsRef.current = elsRef.current.map((item) => (item.id === el.id ? { ...item, h: nextH } : item));
+      markDirty();
+    }
+  };
+
+  const finishEdit = (commit: boolean, restoreFocus = false, advanceStep?: 1 | -1, overrideText?: string) => {
     const session = textSessionRef.current;
     if (!session) return;
+    const finalText = overrideText !== undefined ? overrideText : editText;
     textSessionRef.current = null;
     setEditingId(null);
     if (restoreFocus && !advanceStep) requestAnimationFrame(() => {
@@ -1182,7 +1230,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const baseTd = session.element.tableData?.rows?.length ? session.element.tableData : createDefaultTableData('basic');
       const rows = baseTd.rows.map((r) => [...r]);
       const { row, col } = session.tableCell;
-      if (rows[row] && col < rows[row].length) rows[row][col] = editText;
+      if (rows[row] && col < rows[row].length) rows[row][col] = finalText;
       const nextTd = { ...baseTd, rows };
       const nextText = tableDataToText(nextTd);
       const nextEls = current.elements.map((el) =>
@@ -1204,7 +1252,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     }
 
     if (session.textSlot) {
-      const nextText = session.textSlot.apply(editText);
+      const nextText = session.textSlot.apply(finalText);
       const nextEls = current.elements.map((el) =>
         el.id === session.element.id && !el.locked ? { ...el, text: nextText } : el
       );
@@ -1224,27 +1272,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       return;
     }
 
-    let nextH = session.element.h;
-    if (session.element.type === 'text' || session.element.type === 'sticky') {
-      const ctx = canvasRef.current?.getContext('2d');
-      if (ctx) {
-        const fsz = session.element.fontSize || (session.element.type === 'sticky' ? 14 : 18);
-        const lh = fsz * (session.element.lineHeight || (session.element.type === 'sticky' ? 1.35 : 1.28));
-        const fam = session.element.fontFamily || activeFontFamily;
-        const fw = session.element.fontWeight === 'bold' ? '700' : '500';
-        const fs = session.element.fontStyle === 'italic' ? 'italic ' : '';
-        ctx.save();
-        ctx.font = `${fs}${fw} ${fsz}px ${fam}`;
-        const padX = session.element.type === 'sticky' ? 28 : 4;
-        const padY = session.element.type === 'sticky' ? 28 : 8;
-        const lines = wrapTextLines(ctx, editText, Math.max(40, Math.abs(session.element.w) - padX));
-        ctx.restore();
-        const neededH = Math.ceil(lines.length * lh + padY);
-        if (neededH > nextH) nextH = neededH;
-      }
-    }
-    const updated = { ...session.element, text: editText, h: nextH };
+    const nextH = computeAutoGrowHeight(session.element, finalText);
+    const updated = { ...session.element, text: finalText, h: nextH };
     if (session.isNew) {
+      if (session.element.type === 'text' && !finalText.trim()) return;
       const byId = new Map(current.elements.map((e) => [e.id, e]));
       const ub = getBounds(updated);
       const ucx = ub.x + ub.w / 2;
@@ -1263,7 +1294,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       current.setTool('select');
     } else {
       current.setElements(current.elements.map((el) =>
-        el.id === updated.id && !el.locked ? { ...el, text: editText, h: nextH } : el
+        el.id === updated.id && !el.locked ? { ...el, text: finalText, h: nextH } : el
       ), true);
     }
   };
@@ -1399,6 +1430,34 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       }
       const hit = topmostElementAt(store.elements, w, store.camera.zoom);
       if (hit) {
+        const ctx = canvasRef.current?.getContext('2d');
+        if (ctx) {
+          const effectiveDark = store.pageBackground ? isDarkColor(store.pageBackground) : store.theme === 'dark';
+          const pal = resolveWireframePalette(hit, effectiveDark, store.wireframeTheme);
+          const richHit = hitTestRichText(ctx, hit, w, activeFontFamily, effectiveDark, pal.accent);
+          if (richHit?.kind === 'checkbox' && !hit.locked) {
+            const nextText = toggleCheckboxAtLine(hit.text || '', richHit.lineIndex);
+            store.setElements(
+              store.elements.map((el) => (el.id === hit.id ? { ...el, text: nextText } : el)),
+              true,
+            );
+            store.setSelectedIds([hit.id]);
+            return;
+          }
+          if (richHit?.kind === 'link' && (e.metaKey || e.ctrlKey)) {
+            const rawUrl = richHit.url.trim();
+            const normalized = /^https?:\/\//i.test(rawUrl) ? rawUrl : `https://${rawUrl}`;
+            try {
+              const parsed = new URL(normalized);
+              if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+                window.open(parsed.toString(), '_blank', 'noopener,noreferrer');
+                return;
+              }
+            } catch {
+              // ignore invalid URL
+            }
+          }
+        }
         if (!store.selectedIds.includes(hit.id)) {
           if (hit.groupId) {
             store.setSelectedIds(store.elements.filter((el) => el.groupId === hit.groupId).map((el) => el.id));
@@ -1453,6 +1512,10 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         fontSize: isStickyTool ? Math.min(20, store.style.fontSize || 14) : store.style.fontSize,
         fontWeight: store.style.fontWeight,
         textAlign: store.style.textAlign,
+        textTransform: store.style.textTransform,
+        letterSpacing: store.style.letterSpacing,
+        paragraphSpacing: store.style.paragraphSpacing,
+        textOverflow: store.style.textOverflow,
         text: '',
       });
       interactRef.current = { type: 'create-text', element: el };
@@ -2019,9 +2082,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         className={`block h-full w-full touch-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-[#6965db] ${spacePanning ? 'cursor-grab active:cursor-grabbing' : ''}`}
         onKeyDown={(e) => {
           if (e.ctrlKey || e.metaKey || e.altKey) return;
+          const canDirectType = Boolean(selectedEl && !selectedEl.locked && isEditableText(selectedEl));
           if (e.key === 'Enter') {
             e.preventDefault();
-            openLayers(e.currentTarget);
+            if (canDirectType && selectedEl) {
+              startEdit(selectedEl);
+            } else {
+              openLayers(e.currentTarget);
+            }
           } else if (e.key in directionKeys) {
             e.preventDefault();
             if (selectedCount) nudge(e.key, e.shiftKey);
@@ -2030,13 +2098,18 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
               const camera = camRef.current;
               useBoardStore.getState().setCamera({ ...camera, x: camera.x - dx * 40, y: camera.y - dy * 40 });
             }
+          } else if (e.key === 'F2' && canDirectType && selectedEl) {
+            e.preventDefault();
+            startEdit(selectedEl);
+          } else if (canDirectType && selectedEl && isDirectRichEditableElement(selectedEl) && e.key.length === 1 && e.key !== ' ') {
+            // Start typing directly inside the selected element without double-clicking
+            e.preventDefault();
+            e.stopPropagation();
+            startEdit(selectedEl, false, canvasRef.current, undefined, undefined, e.key);
           } else if (['+', '=', '-', '0'].includes(e.key)) {
             e.preventDefault();
             if (e.key === '0') fitContent();
             else zoomBy(e.key === '-' ? 1 / 1.15 : 1.15);
-          } else if (e.key === 'F2' && selectedEl && isEditableText(selectedEl)) {
-            e.preventDefault();
-            startEdit(selectedEl);
           }
         }}
         onContextMenu={(e) => {
@@ -2410,6 +2483,23 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       </p>
       {editingId && editorAnchor && (() => {
         const effectiveDark = pageBackground ? isDarkColor(pageBackground) : isDark;
+        if (editingElement && !editingSlot && !editingTableCell && isDirectRichEditableElement(editingElement)) {
+          const pal = resolveWireframePalette(editingElement, effectiveDark, wireframeTheme);
+          return (
+            <InlineRichTextEditor
+              element={editingElement}
+              initialValue={editText}
+              camera={camRef.current}
+              viewportW={window.innerWidth}
+              viewportH={window.innerHeight}
+              defaultFont={activeFontFamily}
+              isDark={effectiveDark}
+              accentColor={pal.accent}
+              onChange={handleInlineRichChange}
+              onCommit={(md) => finishEdit(true, true, undefined, md)}
+            />
+          );
+        }
         if (editingSlot && editingElement) {
           const zoom = camRef.current.zoom;
           const slotW = Math.max(64, Math.min(window.innerWidth - 16, Math.round(editingSlot.w * zoom)));
@@ -2575,6 +2665,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                 finishEdit(true, true);
                 return;
               }
+              if (!isTableCell && !isCodeBlock && !isConnector && handleRichTextKeyDown(e, editText, setEditText)) {
+                return;
+              }
               if (e.key === 'Escape' || (e.key === 'Enter' && (e.metaKey || e.ctrlKey))) {
                 e.preventDefault();
                 e.stopPropagation();
@@ -2592,7 +2685,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                     : isConnector || isPin
                       ? '14px'
                       : undefined,
-              fontWeight: editingElement?.fontWeight === 'bold' ? 700 : undefined,
+              fontWeight: editingElement?.fontWeight ? resolveFontWeightNum(editingElement.fontWeight, 500) : undefined,
+              textTransform: editingElement?.textTransform && editingElement.textTransform !== 'none' ? editingElement.textTransform : undefined,
+              letterSpacing: editingElement?.letterSpacing ? `${editingElement.letterSpacing}em` : undefined,
               fontStyle: editingElement?.fontStyle === 'italic' ? 'italic' : undefined,
               textDecoration: editingElement?.textDecoration && editingElement.textDecoration !== 'none' ? editingElement.textDecoration : undefined,
               lineHeight: editingElement?.lineHeight ? String(editingElement.lineHeight) : undefined,

@@ -130,6 +130,7 @@ import { getStickerDataUri, STICKER_CATEGORIES, type StickerCategory } from '../
 import { getBounds, isEditableText, LABELED_SHAPE_TYPES, NOTE_ELEMENT_TYPES, SWAPPABLE_SHAPE_TYPES, syncBoundConnectors } from '../utils/geometry';
 import { cloneElements, cloneLayoutDraft, detachFromFrame, duplicateIntoBoard, stepElementOrder } from '../utils/boardElements';
 import { DEFAULT_AUTO_LAYOUT, adoptFrameChildren, applyAutoLayout, enforceFrameZOrder, fitFrameToChildren, getDescendantIds, reorderChildInFrame, unwrapFrame } from '../utils/autoLayout';
+import { getElementTextBoxGeometry, measureRichTextHeight, toggleListOnText, WIREFRAME_COPY_SNIPPETS, wrapOrAppendInlineMarkdown } from '../utils/richText';
 import { AriaButton, AriaPopover, AriaSelect, AriaToggle, AriaToolbar } from './EditorUI';
 import {
   HAND_FONTS,
@@ -142,6 +143,7 @@ import {
   type ChildLayoutPosition,
   type CalloutTail,
   type ConnectorStyle,
+  type FontWeight,
   type VerticalAlign,
   type FrameAutoLayout,
   type HandFontId,
@@ -152,6 +154,8 @@ import {
   type StrokeStyle,
   type SwimlaneOrientation,
   type TableData,
+  type TextOverflow,
+  type TextTransform,
 } from '../types/canvas';
 
 const RECENT_COLORS_KEY = 'wireboard-pro-recent-colors';
@@ -532,6 +536,72 @@ export const ElementInspector = memo(function ElementInspector({
   const curTextAlign = selectedEl?.textAlign ?? store.style.textAlign ?? 'left';
   const curVerticalAlign: VerticalAlign = selectedEl?.verticalAlign ?? store.style.verticalAlign ?? ((LABELED_SHAPE_TYPES as readonly string[]).includes(selectedEl?.type || '') ? 'middle' : 'top');
   const curLineHeight = selectedEl?.lineHeight ?? store.style.lineHeight ?? 1.3;
+  const curTextTransform: TextTransform = selectedEl?.textTransform ?? store.style.textTransform ?? 'none';
+  const curLetterSpacing = selectedEl?.letterSpacing ?? store.style.letterSpacing ?? 0;
+  const curParagraphSpacing = selectedEl?.paragraphSpacing ?? store.style.paragraphSpacing ?? 0;
+  const curTextOverflow: TextOverflow = selectedEl?.textOverflow ?? store.style.textOverflow ?? 'visible';
+
+  const applyTextTransformOp = (fn: (t: string) => string) => {
+    const current = useBoardStore.getState();
+    if (current.selectedIds.length === 0) {
+      notify('Select a text, note, or wireframe element first');
+      return;
+    }
+    const selSet = new Set(current.selectedIds);
+    let changed = false;
+    const next = current.elements.map((el) => {
+      if (!selSet.has(el.id) || el.locked || !isEditableText(el)) return el;
+      const updated = fn(el.text || '');
+      if (updated !== (el.text || '')) changed = true;
+      return { ...el, text: updated };
+    });
+    if (changed) store.setElements(next, true);
+    else notify('Select a text, note, or wireframe element first');
+  };
+
+  const fitHeightToText = () => {
+    const current = useBoardStore.getState();
+    if (current.selectedIds.length === 0) {
+      notify('Select a text, note, or shape element first');
+      return;
+    }
+    const measureCanvas = document.createElement('canvas');
+    const mCtx = measureCanvas.getContext('2d');
+    if (!mCtx) return;
+    const selSet = new Set(current.selectedIds);
+    let changed = false;
+    const next = current.elements.map((el) => {
+      if (!selSet.has(el.id) || el.locked || !isEditableText(el)) return el;
+      const geo = getElementTextBoxGeometry(el, activeFontFamily, isDark);
+      const measured = measureRichTextHeight(mCtx, el.text || '', geo.w, {
+        fontSize: geo.fontSize,
+        fontFamily: geo.fontFamily,
+        fontWeight: geo.fontWeight,
+        fontStyle: geo.fontStyle,
+        lineHeight: geo.lineHeight,
+        letterSpacing: geo.letterSpacing,
+        textTransform: geo.textTransform,
+        paragraphSpacing: geo.paragraphSpacing,
+      });
+      const topPad = Math.max(4, geo.y - el.y);
+      const bottomPad = el.type === 'sticky' ? 22 : el.type === 'text' ? 8 : 16;
+      const minH = el.type === 'sticky' ? 120 : el.type === 'text' ? 32 : 44;
+      const targetH = Math.max(minH, Math.ceil(measured + topPad + bottomPad));
+      if (Math.abs(targetH - el.h) >= 2) {
+        changed = true;
+        return { ...el, h: targetH };
+      }
+      return el;
+    });
+    if (changed) {
+      applyAutoLayout(next);
+      syncBoundConnectors(next);
+      store.setElements(next, true);
+      notify('Fitted height to text');
+    } else {
+      notify('Height already fits text');
+    }
+  };
   const curRotation = selectedEl?.rotation ?? 0;
   const curCalloutTail: CalloutTail = selectedEl?.calloutTail ?? store.style.calloutTail ?? 'bl';
   const curStickyVariant: StickyVariant = selectedEl?.stickyVariant ?? store.style.stickyVariant ?? 'classic';
@@ -994,14 +1064,14 @@ export const ElementInspector = memo(function ElementInspector({
         </AriaPopover>
       )}
 
-      {/* Typography: Size, Presets, Format (B/I/U/S), Alignment & Line Height */}
+      {/* Typography: Hierarchy Presets, Weights, Lists, Case, Tracking & Inline Markdown */}
       {canText && (
         <AriaPopover
           isDark={isDark}
           title={`Typography: ${curFontSize}px`}
           aria-label="Typography"
           triggerClassName={iconBtn}
-          popoverClassName="w-64 p-3"
+          popoverClassName="w-72 max-h-[75vh] overflow-y-auto p-3"
           trigger={<IconTypography size={20} stroke={2} />}
         >
           <div className="flex flex-col gap-2.5 text-[11px]">
@@ -1038,28 +1108,52 @@ export const ElementInspector = memo(function ElementInspector({
                 </AriaButton>
               </div>
             </div>
-            {/* Hierarchy Style Presets */}
-            <div className="grid grid-cols-5 gap-1">
+            {/* Hierarchy Style Presets (H1, H2, H3, Body, Caption, Eyebrow) */}
+            <div className="grid grid-cols-6 gap-1">
               {([
-                { label: 'Heading 1', sz: 36, wt: 'bold' as const, icon: <IconH1 size={16} stroke={2} /> },
-                { label: 'Heading 2', sz: 24, wt: 'bold' as const, icon: <IconH2 size={16} stroke={2} /> },
-                { label: 'Heading 3', sz: 18, wt: 'bold' as const, icon: <IconH3 size={16} stroke={2} /> },
-                { label: 'Body', sz: 14, wt: 'normal' as const, icon: <IconPilcrow size={15} stroke={2} /> },
-                { label: 'Caption', sz: 12, wt: 'normal' as const, icon: <IconLetterCase size={15} stroke={2} /> },
-              ]).map((p) => (
+                { label: 'Heading 1', sz: 36, wt: 'bold' as FontWeight, tt: 'none' as TextTransform, ls: 0, icon: <IconH1 size={15} stroke={2} /> },
+                { label: 'Heading 2', sz: 24, wt: 'bold' as FontWeight, tt: 'none' as TextTransform, ls: 0, icon: <IconH2 size={15} stroke={2} /> },
+                { label: 'Heading 3', sz: 18, wt: 'bold' as FontWeight, tt: 'none' as TextTransform, ls: 0, icon: <IconH3 size={15} stroke={2} /> },
+                { label: 'Body', sz: 14, wt: 'normal' as FontWeight, tt: 'none' as TextTransform, ls: 0, icon: <IconPilcrow size={14} stroke={2} /> },
+                { label: 'Caption', sz: 12, wt: 'normal' as FontWeight, tt: 'none' as TextTransform, ls: 0, icon: <IconLetterCase size={14} stroke={2} /> },
+                { label: 'Eyebrow', sz: 11, wt: 'semibold' as FontWeight, tt: 'uppercase' as TextTransform, ls: 0.12, icon: <span className="text-[9.5px] font-bold tracking-widest">EY</span> },
+              ]).map((p) => {
+                const active = curFontSize === p.sz && curFontWeight === p.wt && curTextTransform === p.tt && Math.abs(curLetterSpacing - p.ls) < 0.01;
+                return (
+                  <AriaToggle
+                    key={p.label}
+                    isSelected={active}
+                    onChange={() => store.updateStyle({ fontSize: p.sz, fontWeight: p.wt, textTransform: p.tt, letterSpacing: p.ls })}
+                    title={`${p.label} (${p.sz}px)`}
+                    aria-label={`${p.label} ${p.sz}px`}
+                    className={`h-8 rounded-lg ${active ? activePill : hoverItem}`}
+                  >
+                    {p.icon}
+                  </AriaToggle>
+                );
+              })}
+            </div>
+            {/* Font Weight (400 / 500 / 600 / 700) */}
+            <div className="grid grid-cols-4 gap-1">
+              {([
+                { id: 'normal' as FontWeight, label: 'Regular', cls: 'font-normal' },
+                { id: 'medium' as FontWeight, label: 'Medium', cls: 'font-medium' },
+                { id: 'semibold' as FontWeight, label: 'Semi', cls: 'font-semibold' },
+                { id: 'bold' as FontWeight, label: 'Bold', cls: 'font-bold' },
+              ]).map((w) => (
                 <AriaToggle
-                  key={p.label}
-                  isSelected={curFontSize === p.sz && curFontWeight === p.wt}
-                  onChange={() => store.updateStyle({ fontSize: p.sz, fontWeight: p.wt })}
-                  title={`${p.label} (${p.sz}px)`}
-                  aria-label={`${p.label} ${p.sz}px`}
-                  className={`h-8 rounded-lg ${curFontSize === p.sz && curFontWeight === p.wt ? activePill : hoverItem}`}
+                  key={w.id}
+                  isSelected={curFontWeight === w.id}
+                  onChange={() => store.updateStyle({ fontWeight: w.id })}
+                  title={`Weight: ${w.label}`}
+                  aria-label={`Font weight ${w.label}`}
+                  className={`h-7 rounded-lg text-[10.5px] ${w.cls} ${curFontWeight === w.id ? activePill : hoverItem}`}
                 >
-                  {p.icon}
+                  {w.label}
                 </AriaToggle>
               ))}
             </div>
-            {/* Format: Bold, Italic, Underline, Strikethrough */}
+            {/* Format (B/I/U/S) & Horizontal Alignment */}
             <div className="flex items-center justify-between border-t border-current/10 pt-2">
               <div className="flex items-center gap-1">
                 <AriaToggle
@@ -1156,6 +1250,197 @@ export const ElementInspector = memo(function ElementInspector({
                       {lh.ys.map((y) => <line key={y} x1={2.5} y1={y} x2={13.5} y2={y} />)}
                     </svg>
                   </AriaToggle>
+                ))}
+              </div>
+            </div>
+            {/* Lists & Outlining */}
+            <div className="flex flex-col gap-1 border-t border-current/10 pt-2">
+              <span className="font-semibold opacity-70">Lists & Outlining</span>
+              <div className="grid grid-cols-3 gap-1">
+                <AriaButton
+                  onPress={() => applyTextTransformOp((t) => toggleListOnText(t, 'bullet'))}
+                  title="Toggle bullet list (- )"
+                  aria-label="Toggle bullet list"
+                  className={`h-8 gap-1.5 rounded-lg text-[10.5px] font-semibold ${hoverItem}`}
+                >
+                  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.7} strokeLinecap="round" aria-hidden="true">
+                    <circle cx={3} cy={4} r={1.2} fill="currentColor" stroke="none" />
+                    <circle cx={3} cy={8} r={1.2} fill="currentColor" stroke="none" />
+                    <circle cx={3} cy={12} r={1.2} fill="currentColor" stroke="none" />
+                    <line x1={6.5} y1={4} x2={14} y2={4} />
+                    <line x1={6.5} y1={8} x2={14} y2={8} />
+                    <line x1={6.5} y1={12} x2={14} y2={12} />
+                  </svg>
+                  <span>Bullet</span>
+                </AriaButton>
+                <AriaButton
+                  onPress={() => applyTextTransformOp((t) => toggleListOnText(t, 'number'))}
+                  title="Toggle numbered list (1. )"
+                  aria-label="Toggle numbered list"
+                  className={`h-8 gap-1.5 rounded-lg text-[10.5px] font-semibold ${hoverItem}`}
+                >
+                  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" aria-hidden="true">
+                    <text x={1} y={5.5} fontSize={5.5} fontWeight={700} fill="currentColor" stroke="none">1</text>
+                    <text x={1} y={10} fontSize={5.5} fontWeight={700} fill="currentColor" stroke="none">2</text>
+                    <text x={1} y={14.5} fontSize={5.5} fontWeight={700} fill="currentColor" stroke="none">3</text>
+                    <line x1={6.5} y1={4} x2={14} y2={4} />
+                    <line x1={6.5} y1={8.5} x2={14} y2={8.5} />
+                    <line x1={6.5} y1={13} x2={14} y2={13} />
+                  </svg>
+                  <span>Number</span>
+                </AriaButton>
+                <AriaButton
+                  onPress={() => applyTextTransformOp((t) => toggleListOnText(t, 'check'))}
+                  title="Toggle inline checklist ([ ] )"
+                  aria-label="Toggle checklist"
+                  className={`h-8 gap-1.5 rounded-lg text-[10.5px] font-semibold ${hoverItem}`}
+                >
+                  <svg width={14} height={14} viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth={1.6} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                    <rect x={1.5} y={2} width={4.5} height={4.5} rx={1} />
+                    <path d="M2.6 4.2l1 1 1.6-1.8" />
+                    <rect x={1.5} y={9.5} width={4.5} height={4.5} rx={1} />
+                    <line x1={8} y1={4.2} x2={14.5} y2={4.2} />
+                    <line x1={8} y1={11.8} x2={14.5} y2={11.8} />
+                  </svg>
+                  <span>Check</span>
+                </AriaButton>
+              </div>
+            </div>
+            {/* Text Case & Letter Spacing */}
+            <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold opacity-70">Case</span>
+                <div className="flex items-center gap-1">
+                  {([
+                    { id: 'none' as TextTransform, lbl: 'Aa', title: 'Normal case' },
+                    { id: 'uppercase' as TextTransform, lbl: 'AA', title: 'UPPERCASE' },
+                    { id: 'capitalize' as TextTransform, lbl: 'Ab', title: 'Title Case' },
+                    { id: 'lowercase' as TextTransform, lbl: 'aa', title: 'lowercase' },
+                  ]).map((tc) => (
+                    <AriaToggle
+                      key={tc.id}
+                      isSelected={curTextTransform === tc.id}
+                      onChange={() => store.updateStyle({ textTransform: tc.id })}
+                      title={tc.title}
+                      aria-label={tc.title}
+                      className={`h-7 w-8 rounded-lg font-mono text-[10.5px] font-semibold ${curTextTransform === tc.id ? activePill : hoverItem}`}
+                    >
+                      {tc.lbl}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold opacity-70">Tracking</span>
+                <div className="flex items-center gap-1">
+                  {([
+                    { v: -0.02, lbl: 'Tight' },
+                    { v: 0, lbl: 'Normal' },
+                    { v: 0.06, lbl: 'Wide' },
+                    { v: 0.12, lbl: 'Wider' },
+                  ]).map((tr) => (
+                    <AriaToggle
+                      key={tr.lbl}
+                      isSelected={Math.abs(curLetterSpacing - tr.v) < 0.01}
+                      onChange={() => store.updateStyle({ letterSpacing: tr.v })}
+                      title={`Letter spacing: ${tr.lbl} (${tr.v}em)`}
+                      aria-label={`Letter spacing ${tr.lbl}`}
+                      className={`h-7 rounded-lg px-1.5 text-[10px] font-semibold ${Math.abs(curLetterSpacing - tr.v) < 0.01 ? activePill : hoverItem}`}
+                    >
+                      {tr.lbl}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+            </div>
+            {/* Inline Markdown Quick-Insert */}
+            <div className="flex flex-col gap-1 border-t border-current/10 pt-2">
+              <span className="font-semibold opacity-70">Inline Markdown</span>
+              <div className="grid grid-cols-6 gap-1">
+                {([
+                  { k: 'bold' as const, lbl: 'B', cls: 'font-bold', title: 'Insert **bold** (Cmd+B)' },
+                  { k: 'italic' as const, lbl: 'I', cls: 'italic font-serif', title: 'Insert *italic* (Cmd+I)' },
+                  { k: 'strike' as const, lbl: 'S', cls: 'line-through', title: 'Insert ~~strike~~ (Cmd+Shift+X)' },
+                  { k: 'code' as const, lbl: '</>', cls: 'font-mono text-[9.5px]', title: 'Insert `code` (Cmd+E)' },
+                  { k: 'highlight' as const, lbl: 'Hi', cls: 'bg-amber-300/40 px-1 rounded', title: 'Insert ==highlight== (Cmd+Shift+H)' },
+                  { k: 'link' as const, lbl: 'Link', cls: 'underline text-[#6965db] text-[9.5px]', title: 'Insert [label](url) (Cmd+K)' },
+                ]).map((md) => (
+                  <AriaButton
+                    key={md.k}
+                    onPress={() => applyTextTransformOp((t) => wrapOrAppendInlineMarkdown(t, md.k))}
+                    title={md.title}
+                    aria-label={md.title}
+                    className={`h-7 rounded-lg text-[10.5px] ${hoverItem}`}
+                  >
+                    <span className={md.cls}>{md.lbl}</span>
+                  </AriaButton>
+                ))}
+              </div>
+              <span className="text-[9.5px] opacity-55">Tab/Shift+Tab indents · Cmd+click links</span>
+            </div>
+            {/* Layout, Overflow & Fit Height */}
+            <div className="flex flex-col gap-1.5 border-t border-current/10 pt-2">
+              <div className="flex items-center justify-between">
+                <span className="font-semibold opacity-70">Para Gap</span>
+                <div className="flex items-center gap-1">
+                  {[0, 4, 8, 14].map((gap) => (
+                    <AriaToggle
+                      key={gap}
+                      isSelected={curParagraphSpacing === gap}
+                      onChange={() => store.updateStyle({ paragraphSpacing: gap })}
+                      title={`Paragraph spacing: ${gap}px`}
+                      aria-label={`Paragraph spacing ${gap}px`}
+                      className={`h-7 rounded-lg px-2 font-mono text-[10px] font-semibold ${curParagraphSpacing === gap ? activePill : hoverItem}`}
+                    >
+                      {gap}
+                    </AriaToggle>
+                  ))}
+                </div>
+              </div>
+              <div className="flex items-center justify-between">
+                <span className="font-semibold opacity-70">Overflow</span>
+                <div className="flex items-center gap-1">
+                  {([
+                    { id: 'visible' as TextOverflow, lbl: 'Show' },
+                    { id: 'clip' as TextOverflow, lbl: 'Clip' },
+                    { id: 'ellipsis' as TextOverflow, lbl: '…' },
+                  ]).map((ov) => (
+                    <AriaToggle
+                      key={ov.id}
+                      isSelected={curTextOverflow === ov.id}
+                      onChange={() => store.updateStyle({ textOverflow: ov.id })}
+                      title={`Text overflow: ${ov.id}`}
+                      aria-label={`Text overflow ${ov.id}`}
+                      className={`h-7 rounded-lg px-2 text-[10px] font-semibold ${curTextOverflow === ov.id ? activePill : hoverItem}`}
+                    >
+                      {ov.lbl}
+                    </AriaToggle>
+                  ))}
+                  <AriaButton
+                    onPress={fitHeightToText}
+                    title="Resize box height to fit text"
+                    aria-label="Fit height to text"
+                    className={`h-7 rounded-lg px-2 text-[10px] font-semibold ${hoverItem}`}
+                  >
+                    Fit H
+                  </AriaButton>
+                </div>
+              </div>
+            </div>
+            {/* Quick UX Copy Snippets */}
+            <div className="flex flex-col gap-1 border-t border-current/10 pt-2">
+              <span className="font-semibold opacity-70">Quick UX Copy</span>
+              <div className="flex flex-wrap gap-1">
+                {WIREFRAME_COPY_SNIPPETS.map((sn) => (
+                  <AriaButton
+                    key={sn.id}
+                    onPress={() => applyTextTransformOp(() => sn.text)}
+                    title={`Insert ${sn.label} copy`}
+                    aria-label={`Insert ${sn.label} copy`}
+                    className={`h-7 rounded-lg border px-2 text-[10px] font-medium ${isDark ? 'border-white/10 hover:bg-[#2e2d39]' : 'border-slate-200 hover:bg-[#f1f0ff]'}`}
+                  >
+                    {sn.label}
+                  </AriaButton>
                 ))}
               </div>
             </div>

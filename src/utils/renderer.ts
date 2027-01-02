@@ -1,4 +1,5 @@
-import type { ArrowHead, Bounds, CanvasElement, Point, RenderMode, StrokeStyle, TextDecoration, ThemeMode, VerticalAlign, WireframeTheme } from '../types/canvas';
+import type { ArrowHead, Bounds, CanvasElement, FontStyle, FontWeight, Point, RenderMode, StrokeStyle, TextDecoration, TextOverflow, TextTransform, ThemeMode, VerticalAlign, WireframeTheme } from '../types/canvas';
+import { drawRichWrappedText, measureRichTextHeight, resolveFontWeightNum } from './richText';
 import { getBounds, getConnectorMidpoint } from './geometry';
 import { getContrastTextColor } from '../theme/tokens';
 import { buildWfFont, parseControlState, parsePercentFromText, parseRatingFromText, resolveWireframePalette } from '../theme/wireframeTheme';
@@ -175,37 +176,48 @@ export function drawWrappedText(
   maxW: number,
   lineH: number,
   align: CanvasTextAlign = 'left',
-  opts?: { decoration?: TextDecoration; fontSize?: number; boxH?: number; vAlign?: VerticalAlign }
+  opts?: {
+    decoration?: TextDecoration;
+    fontSize?: number;
+    boxH?: number;
+    vAlign?: VerticalAlign;
+    textTransform?: TextTransform;
+    letterSpacing?: number;
+    paragraphSpacing?: number;
+    textOverflow?: TextOverflow;
+    fontWeight?: FontWeight | number;
+    fontStyle?: FontStyle;
+    fontFamily?: string;
+    accentColor?: string;
+    onAccent?: string;
+    isDark?: boolean;
+    maxHeight?: number;
+  }
 ) {
-  const lines = wrapTextLines(c, text, maxW);
-  const totalH = lines.length * lineH;
+  const leftX = align === 'center' ? x - maxW / 2 : align === 'right' ? x - maxW : x;
+  const effectiveMaxH = opts?.maxHeight ?? (opts?.textOverflow && opts.textOverflow !== 'visible' ? opts.boxH : undefined);
+  const richOpts = {
+    decoration: opts?.decoration,
+    fontSize: opts?.fontSize,
+    fontWeight: opts?.fontWeight,
+    fontStyle: opts?.fontStyle,
+    fontFamily: opts?.fontFamily,
+    textTransform: opts?.textTransform,
+    letterSpacing: opts?.letterSpacing,
+    paragraphSpacing: opts?.paragraphSpacing,
+    textOverflow: opts?.textOverflow,
+    accentColor: opts?.accentColor,
+    onAccent: opts?.onAccent,
+    isDark: opts?.isDark,
+    maxHeight: effectiveMaxH,
+  };
   let startY = y;
   if (opts?.boxH !== undefined && opts.vAlign && opts.vAlign !== 'top') {
+    const totalH = measureRichTextHeight(c, text, maxW, lineH, richOpts);
     if (opts.vAlign === 'middle') startY = y + Math.max(0, (opts.boxH - totalH) / 2);
     else if (opts.vAlign === 'bottom') startY = y + Math.max(0, opts.boxH - totalH);
   }
-  c.textAlign = align;
-  c.textBaseline = 'top';
-  const deco = opts?.decoration;
-  const fsz = opts?.fontSize ?? Math.round(lineH / 1.3);
-  lines.forEach((ln, i) => {
-    const ly = startY + i * lineH;
-    c.fillText(ln, x, ly);
-    if (deco && deco !== 'none' && ln.trim()) {
-      const lw = c.measureText(ln).width;
-      const lx = align === 'center' ? x - lw / 2 : align === 'right' ? x - lw : x;
-      const decY = deco === 'underline' ? ly + fsz * 1.06 : ly + fsz * 0.54;
-      c.save();
-      c.strokeStyle = c.fillStyle as string;
-      c.lineWidth = Math.max(1, fsz * 0.075);
-      c.setLineDash([]);
-      c.beginPath();
-      c.moveTo(lx, decY);
-      c.lineTo(lx + lw, decY);
-      c.stroke();
-      c.restore();
-    }
-  });
+  drawRichWrappedText(c, text, leftX, startY, maxW, lineH, align, richOpts);
 }
 
 function roundPolygonPath(c: DrawingContext, pts: Point[], radius: number) {
@@ -331,7 +343,7 @@ function drawShapeLabel(
   if (editingId === el.id || !el.text || !el.text.trim()) return;
   const fsz = el.fontSize || 14;
   const fStyle = el.fontStyle === 'italic' ? 'italic ' : '';
-  const fWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '500' : '600';
+  const fWeight = resolveFontWeightNum(el.fontWeight, 600);
   const align = el.textAlign || 'center';
   const vAlign = el.verticalAlign || 'middle';
   const lh = fsz * (el.lineHeight || 1.3);
@@ -349,6 +361,15 @@ function drawShapeLabel(
     fontSize: fsz,
     boxH: innerH,
     vAlign,
+    textTransform: el.textTransform,
+    letterSpacing: el.letterSpacing,
+    paragraphSpacing: el.paragraphSpacing,
+    textOverflow: el.textOverflow,
+    fontWeight: fWeight,
+    fontStyle: el.fontStyle,
+    fontFamily: ACTIVE_FONT,
+    accentColor: isDark ? '#60a5fa' : '#2563eb',
+    isDark,
   });
 }
 
@@ -619,7 +640,7 @@ export function drawElement(
     if (editingId !== el.id && el.text) {
       const cf = el.fontSize || 13;
       const cs = el.fontStyle === 'italic' ? 'italic ' : '';
-      const cw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
+      const cw = resolveFontWeightNum(el.fontWeight, 600);
       const ca = el.textAlign || 'left';
       const cMaxW = Math.max(40, b.w - 24);
       const cx = ca === 'center' ? b.x + 12 + cMaxW / 2 : ca === 'right' ? b.x + 12 + cMaxW : b.x + 12;
@@ -630,6 +651,16 @@ export function drawElement(
         fontSize: cf,
         boxH: Math.max(16, bh - 24),
         vAlign: el.verticalAlign || 'top',
+        textTransform: el.textTransform,
+        letterSpacing: el.letterSpacing,
+        paragraphSpacing: el.paragraphSpacing,
+        textOverflow: el.textOverflow,
+        fontWeight: cw,
+        fontStyle: el.fontStyle,
+        fontFamily: ACTIVE_FONT,
+        accentColor: pal.accent,
+        onAccent: pal.onAccent,
+        isDark,
       });
     }
   } else if (el.type === 'line' || el.type === 'arrow') {
@@ -685,7 +716,7 @@ export function drawElement(
       const label = el.text.trim();
       const mid = getConnectorMidpoint(el);
       const lf = Math.max(11, Math.min(20, el.fontSize || 12));
-      const lw = el.fontWeight === 'bold' ? '700' : '600';
+      const lw = resolveFontWeightNum(el.fontWeight, 600);
       c.font = `${lw} ${lf}px ${ACTIVE_FONT}`;
       const textW = c.measureText(label).width;
       const padX = 10;
@@ -727,7 +758,7 @@ export function drawElement(
     if (editingId !== el.id && el.text && el.text.trim()) {
       const note = el.text.trim();
       const nf = Math.max(11, Math.min(18, el.fontSize || 12));
-      const nw = el.fontWeight === 'bold' ? '700' : '500';
+      const nw = resolveFontWeightNum(el.fontWeight, 500);
       c.font = `${nw} ${nf}px ${ACTIVE_FONT}`;
       const lines = note.split('\n');
       const maxLineW = Math.min(240, Math.max(...lines.map((ln) => c.measureText(ln).width), 48));
@@ -743,7 +774,17 @@ export function drawElement(
       c.lineWidth = 1.25;
       c.stroke();
       c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.fg;
-      drawWrappedText(c, note, bx + 9, by + 6, maxLineW, lineH, 'left');
+      drawWrappedText(c, note, bx + 9, by + 6, maxLineW, lineH, 'left', {
+        fontSize: nf,
+        fontWeight: nw,
+        fontStyle: el.fontStyle,
+        fontFamily: ACTIVE_FONT,
+        textTransform: el.textTransform,
+        letterSpacing: el.letterSpacing,
+        accentColor: pal.accent,
+        onAccent: pal.onAccent,
+        isDark,
+      });
     }
   } else if (el.type === 'frame') {
     const radF = el.radius !== undefined ? el.radius : 12;
@@ -1108,7 +1149,7 @@ export function drawElement(
         });
       } else {
         const ts = el.fontStyle === 'italic' ? 'italic ' : '';
-        const tw = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '600';
+        const tw = resolveFontWeightNum(el.fontWeight, 600);
         const ta = el.textAlign || 'left';
         const tMaxW = Math.max(60, b.w);
         const tx = ta === 'center' ? b.x + tMaxW / 2 : ta === 'right' ? b.x + tMaxW : b.x + 2;
@@ -1118,6 +1159,16 @@ export function drawElement(
           fontSize: fsize,
           boxH: Math.max(fsize, b.h - 4),
           vAlign: el.verticalAlign || 'top',
+          textTransform: el.textTransform,
+          letterSpacing: el.letterSpacing,
+          paragraphSpacing: el.paragraphSpacing,
+          textOverflow: el.textOverflow,
+          fontWeight: tw,
+          fontStyle: el.fontStyle,
+          fontFamily: ACTIVE_FONT,
+          accentColor: pal.accent,
+          onAccent: pal.onAccent,
+          isDark,
         });
       }
     }
@@ -1305,7 +1356,7 @@ export function drawElement(
     if (editingId !== el.id) {
       const sf = el.fontSize || 14;
       const ss = el.fontStyle === 'italic' ? 'italic ' : '';
-      const swWeight = el.fontWeight === 'bold' ? '700' : el.fontWeight === 'normal' ? '400' : '500';
+      const swWeight = resolveFontWeightNum(el.fontWeight, 500);
       const sa = el.textAlign || 'left';
       const padL = variant === 'outline' ? 18 : 16;
       const padR = 16;
@@ -1325,6 +1376,16 @@ export function drawElement(
         fontSize: sf,
         boxH: Math.max(20, b.h - padT - padB),
         vAlign: el.verticalAlign || 'top',
+        textTransform: el.textTransform,
+        letterSpacing: el.letterSpacing,
+        paragraphSpacing: el.paragraphSpacing,
+        textOverflow: el.textOverflow,
+        fontWeight: swWeight,
+        fontStyle: el.fontStyle,
+        fontFamily: ACTIVE_FONT,
+        accentColor: pal.accent,
+        onAccent: pal.onAccent,
+        isDark,
       });
     }
   } else if (el.type === 'note-checklist') {
@@ -1458,7 +1519,7 @@ export function drawElement(
       c.textBaseline = 'middle';
       c.fillText(parts[0] || 'Index Card', b.x + 14, b.y + 18, Math.max(40, b.w - 28));
       c.font = `500 ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, parts.slice(1).join('\n'), b.x + 14, b.y + 42, Math.max(40, b.w - 28), 22, 'left');
+      drawWrappedText(c, parts.slice(1).join('\n'), b.x + 14, b.y + 42, Math.max(40, b.w - 28), 22, 'left', { fontSize: sf, fontWeight: 500, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 52), accentColor: pal.accent, onAccent: pal.onAccent, isDark });
     }
   } else if (el.type === 'note-todo') {
     // Kanban / Task Card
@@ -1521,7 +1582,7 @@ export function drawElement(
       // Title
       c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.fg;
       c.font = `700 ${sf + 1}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, title, b.x + 16, b.y + 38, Math.max(40, b.w - 30), (sf + 1) * 1.32, 'left');
+      drawWrappedText(c, title, b.x + 16, b.y + 38, Math.max(40, b.w - 30), (sf + 1) * 1.32, 'left', { fontSize: sf + 1, fontWeight: 700, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 54), accentColor: pal.accent, onAccent: pal.onAccent, isDark });
 
       // Footer meta
       if (meta) {
@@ -1576,7 +1637,7 @@ export function drawElement(
       // Comment body
       c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#cbd5e1' : '#334155');
       c.font = `500 ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, body, b.x + 14, b.y + 44, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left');
+      drawWrappedText(c, body, b.x + 14, b.y + 44, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left', { fontSize: sf, fontWeight: 500, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 54), accentColor: pal.accent, onAccent: pal.onAccent, isDark });
     }
   } else if (el.type === 'note-decision') {
     // Decision / Assumption Callout Banner
@@ -1632,7 +1693,7 @@ export function drawElement(
       if (body) {
         c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#cbd5e1' : '#334155');
         c.font = `500 ${sf}px ${ACTIVE_FONT}`;
-        drawWrappedText(c, body, b.x + 16, b.y + 39, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left');
+        drawWrappedText(c, body, b.x + 16, b.y + 39, Math.max(40, b.w - 28), sf * (el.lineHeight || 1.38), 'left', { fontSize: sf, fontWeight: 500, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 48), accentColor: pal.accent, onAccent: pal.onAccent, isDark });
       }
     }
   } else if (el.type === 'note-quote') {
@@ -1671,7 +1732,7 @@ export function drawElement(
 
       c.fillStyle = textCol;
       c.font = `italic 500 ${sf}px ${ACTIVE_FONT}`;
-      drawWrappedText(c, quote, b.x + 18, b.y + 30, Math.max(40, b.w - 36), sf * (el.lineHeight || 1.4), 'left');
+      drawWrappedText(c, quote, b.x + 18, b.y + 30, Math.max(40, b.w - 36), sf * (el.lineHeight || 1.4), 'left', { fontSize: sf, fontWeight: 500, fontStyle: 'italic', fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 46), accentColor: pal.accent, onAccent: pal.onAccent, isDark });
 
       if (attr) {
         c.fillStyle = textCol;
@@ -2471,7 +2532,7 @@ function drawWireframe(
       c.fillStyle = fg; c.font = wfFont(13.5, 700); c.textAlign = 'left'; c.textBaseline = 'top';
       c.fillText(parts[0] || '', b.x + 12, b.y + imgH + 10, b.w - 24);
       c.fillStyle = muted; c.font = wfFont(12, 500);
-      drawWrappedText(c, parts.slice(1).join(' '), b.x + 12, b.y + imgH + 30, b.w - 24, fsz(16));
+      drawWrappedText(c, parts.slice(1).join('\n'), b.x + 12, b.y + imgH + 30, b.w - 24, fsz(16), 'left', { fontSize: fsz(12), fontWeight: 500, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - imgH - 38), accentColor: accent, onAccent, isDark });
     }
   } else if (el.type === 'wf-avatar') {
     roundRectPath(c, b.x, b.y, b.w, b.h, rad(10)); c.fillStyle = bg; c.fill();
@@ -2524,7 +2585,7 @@ function drawWireframe(
       c.fillStyle = el.textColor || fg; c.font = wfFont(17, 700); c.textAlign = 'left'; c.textBaseline = 'top';
       c.fillText(parts[0] || '', b.x + 2, b.y + 2, b.w - 4);
       c.fillStyle = fgMuted; c.font = wfFont(12.5, 400);
-      drawWrappedText(c, parts.slice(1).join(' '), b.x + 2, b.y + 28, Math.max(40, b.w - 4), fsz(17));
+      drawWrappedText(c, parts.slice(1).join('\n'), b.x + 2, b.y + 28, Math.max(40, b.w - 4), fsz(17), 'left', { fontSize: fsz(12.5), fontWeight: 400, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 32), accentColor: accent, onAccent, isDark });
     }
   } else if (el.type === 'wf-modal') {
     if (!noShadow) { c.shadowColor = 'rgba(15,23,42,0.18)'; c.shadowBlur = 20; c.shadowOffsetY = 8; }
@@ -2540,7 +2601,7 @@ function drawWireframe(
       c.fillStyle = fg; c.font = wfFont(14.5, 700); c.textAlign = 'left'; c.textBaseline = 'top';
       c.fillText(parts[0] || '', b.x + 16, b.y + 16, b.w - 48);
       c.fillStyle = muted; c.font = wfFont(12, 400);
-      drawWrappedText(c, parts[1] || '', b.x + 16, b.y + 44, b.w - 32, fsz(17));
+      drawWrappedText(c, parts[1] || '', b.x + 16, b.y + 44, b.w - 32, fsz(17), 'left', { fontSize: fsz(12), fontWeight: 400, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, accentColor: accent, onAccent, isDark });
       const actions = (parts[2] || 'Cancel | Confirm').split('|').map(s => s.trim()).filter(Boolean);
       const primaryLabel = actions.length > 1 ? actions[1] : actions[0] || 'Confirm';
       const secondaryLabel = actions.length > 1 ? actions[0] : null;
@@ -2620,7 +2681,7 @@ function drawWireframe(
       c.fillText(parts[0] || '', b.x + 14, isCollapsed ? b.y + b.h / 2 : b.y + 19, b.w - 44);
       if (!isCollapsed && parts.length > 1) {
         c.fillStyle = muted; c.font = wfFont(12, 400);
-        drawWrappedText(c, parts.slice(1).join(' '), b.x + 14, b.y + 48, b.w - 28, fsz(16));
+        drawWrappedText(c, parts.slice(1).join('\n'), b.x + 14, b.y + 48, b.w - 28, fsz(16), 'left', { fontSize: fsz(12), fontWeight: 400, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 56), accentColor: accent, onAccent, isDark });
       }
     }
   } else if (el.type === 'wf-datepicker') {
@@ -2721,7 +2782,7 @@ function drawWireframe(
     if (!hideText) {
       c.fillStyle = el.textColor || getContrastTextColor(chatBg, '#f8fafc', '#0f172a');
       c.font = wfFont(12.5, 500);
-      drawWrappedText(c, el.text || 'Message...', b.x + 14, b.y + 14, b.w - 28, fsz(17));
+      drawWrappedText(c, el.text || 'Message...', b.x + 14, b.y + 14, b.w - 28, fsz(17), 'left', { fontSize: fsz(12.5), fontWeight: 500, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 28), accentColor: accent, onAccent, isDark });
     }
   } else if (el.type === 'wf-timeline') {
     roundRectPath(c, b.x, b.y, b.w, b.h, rad(10)); c.fillStyle = bg; c.fill();
@@ -2896,7 +2957,7 @@ function drawWireframe(
       c.fillText(parts[0] || 'Notice', b.x + 42, b.y + 13, b.w - 54);
       if (parts.length > 1) {
         c.fillStyle = fgMuted; c.font = wfFont(12, 400);
-        drawWrappedText(c, parts.slice(1).join(' '), b.x + 42, b.y + 33, Math.max(40, b.w - 54), fsz(16));
+        drawWrappedText(c, parts.slice(1).join('\n'), b.x + 42, b.y + 33, Math.max(40, b.w - 54), fsz(16), 'left', { fontSize: fsz(12), fontWeight: 400, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - 42), accentColor: accent, onAccent, isDark });
       }
     }
   } else if (el.type === 'wf-drawer') {
@@ -3062,7 +3123,7 @@ function drawWireframe(
     });
     if (!hideText) {
       c.fillStyle = fg; c.font = wfFont(12.5, 400);
-      drawWrappedText(c, el.text || 'Write formatted notes, specs, or comments here...', b.x + 14, b.y + barH + 12, Math.max(40, b.w - 28), fsz(18));
+      drawWrappedText(c, el.text || 'Write formatted notes, specs, or comments here...', b.x + 14, b.y + barH + 12, Math.max(40, b.w - 28), fsz(18), 'left', { fontSize: fsz(12.5), fontWeight: 400, fontFamily: ACTIVE_FONT, textTransform: el.textTransform, letterSpacing: el.letterSpacing, paragraphSpacing: el.paragraphSpacing, textOverflow: el.textOverflow, boxH: Math.max(20, b.h - barH - 20), accentColor: accent, onAccent, isDark });
     }
   } else if (el.type.startsWith('wf-mf-')) {
     if (c.drawMidFi) {

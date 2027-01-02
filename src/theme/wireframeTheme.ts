@@ -201,7 +201,12 @@ export function buildWfFont(
   fontFamily: string,
 ): string {
   const style = el.fontStyle === 'italic' ? 'italic ' : '';
-  const weight = el.fontWeight === 'bold' ? '700' : defaultWeight;
+  const weight =
+    el.fontWeight === 'bold' ? '700'
+      : el.fontWeight === 'semibold' ? '600'
+      : el.fontWeight === 'medium' ? '500'
+      : el.fontWeight === 'normal' ? '400'
+      : defaultWeight;
   return `${style}${weight} ${sizePx}px ${fontFamily}`;
 }
 
