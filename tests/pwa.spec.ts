@@ -18,9 +18,12 @@ test.describe('WireBoard Pro PWA', () => {
     expect(sizes).toContain('192x192:maskable');
     expect(sizes).toContain('512x512:maskable');
 
-    for (const icon of manifest.icons as Array<{ src: string }>) {
+    for (const icon of manifest.icons as Array<{ src: string; type?: string }>) {
       const iconRes = await request.get(icon.src);
       expect(iconRes.ok(), `Icon ${icon.src} should be reachable`).toBe(true);
+      if (icon.type) {
+        expect(iconRes.headers()['content-type'], `Icon ${icon.src} should serve ${icon.type}`).toContain(icon.type);
+      }
     }
   });
 
