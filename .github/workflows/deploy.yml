@@ -108,4 +108,4 @@ jobs:
             release/deploy/nginx-wireboard-pro.conf "$VPS_USER@$VPS_HOST:/etc/nginx/sites-available/wireboard-pro"
 
           $SSH_CMD "$VPS_USER@$VPS_HOST" \
-            "chmod -R a+rX '$VPS_DEPLOY_PATH' && ln -sf /etc/nginx/sites-available/wireboard-pro /etc/nginx/sites-enabled/wireboard-pro && nginx -t && systemctl reload nginx && (command -v curl >/dev/null && curl -fsSI http://127.0.0.1:9094 || true)"
+            "chmod -R a+rX '$VPS_DEPLOY_PATH' && ln -sf /etc/nginx/sites-available/wireboard-pro /etc/nginx/sites-enabled/wireboard-pro && nginx -t && systemctl reload nginx && (command -v curl >/dev/null && curl -fsSIk https://127.0.0.1:9094 || true)"
