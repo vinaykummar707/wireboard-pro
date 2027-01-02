@@ -9,10 +9,12 @@ export interface WireframeThemeOption {
 }
 
 export const WIREFRAME_THEME_OPTIONS: WireframeThemeOption[] = [
-  { id: 'indigo', label: 'Indigo', swatch: '#4f46e5', desc: 'Clean SaaS product wireframes' },
-  { id: 'mono', label: 'Mono Lo-Fi', swatch: '#334155', desc: 'Classic grayscale low-fi blueprint' },
-  { id: 'ocean', label: 'Blueprint', swatch: '#0284c7', desc: 'Technical sky-blue wireframe' },
-  { id: 'slate', label: 'Warm Ink', swatch: '#b45309', desc: 'Warm editorial & sketch palette' },
+  { id: 'slate', label: 'Warm Ink', swatch: '#b45309', desc: 'Warm amber & cream parchment' },
+  { id: 'sage', label: 'Matcha Sage', swatch: '#15803d', desc: 'Calm botanical sage & linen' },
+  { id: 'terracotta', label: 'Terracotta', swatch: '#c2410c', desc: 'Earthy terracotta & sand' },
+  { id: 'rose', label: 'Nordic Rose', swatch: '#be185d', desc: 'Editorial dusty rose & plum' },
+  { id: 'cobalt', label: 'Swiss Cobalt', swatch: '#1d4ed8', desc: 'Crisp Swiss royal blue & ice' },
+  { id: 'graphite', label: 'Soft Graphite', swatch: '#3f3f46', desc: 'Minimal monochrome studio' },
 ];
 
 export interface ResolvedWireframePalette {
@@ -47,25 +49,32 @@ const SURFACE_FILL_WIREFRAMES = new Set([
   'wf-richtext', 'wf-stepper-input', 'wf-button', 'wf-fab', 'wf-tooltip', 'wf-watch',
 ]);
 
-export function getWireframeThemeAccent(theme: WireframeTheme = 'indigo', isDark = false): string {
-  if (theme === 'mono') return isDark ? '#cbd5e1' : '#334155';
-  if (theme === 'ocean') return isDark ? '#38bdf8' : '#0284c7';
-  if (theme === 'slate') return isDark ? '#f59e0b' : '#b45309';
-  return isDark ? '#818cf8' : '#4f46e5';
+export function getWireframeThemeAccent(theme: WireframeTheme = 'slate', isDark = false): string {
+  switch (theme) {
+    case 'slate': return isDark ? '#f59e0b' : '#b45309';
+    case 'sage': return isDark ? '#4ade80' : '#15803d';
+    case 'terracotta': return isDark ? '#fb923c' : '#c2410c';
+    case 'rose': return isDark ? '#f472b6' : '#be185d';
+    case 'cobalt': return isDark ? '#60a5fa' : '#1d4ed8';
+    case 'graphite': return isDark ? '#d4d4d8' : '#3f3f46';
+    case 'mono': return isDark ? '#cbd5e1' : '#334155';
+    case 'ocean': return isDark ? '#38bdf8' : '#0284c7';
+    default: return isDark ? '#818cf8' : '#4f46e5';
+  }
 }
 
 /**
  * Resolves the active wireframe color palette combining:
- * 1. Board-level `wireframeTheme` ('indigo' | 'mono' | 'ocean' | 'slate')
+ * 1. Board-level `wireframeTheme` (curated editorial palettes + legacy fallbacks)
  * 2. Dark vs Light canvas mode
  * 3. Per-element custom `el.fill` / `el.stroke` / `el.textColor` overrides
  */
 export function resolveWireframePalette(
   el: CanvasElement,
   isDark: boolean,
-  theme: WireframeTheme = 'indigo',
+  theme: WireframeTheme = 'slate',
 ): ResolvedWireframePalette {
-  const isMono = theme === 'mono';
+  const isMono = theme === 'mono' || theme === 'graphite';
 
   let baseAccent = isDark ? '#818cf8' : '#4f46e5';
   let baseAccentSoft = isDark ? '#272452' : '#eef2ff';
@@ -76,13 +85,58 @@ export function resolveWireframePalette(
   let borderSubtle = isDark ? '#334155' : '#e2e8f0';
   let track = isDark ? '#334155' : '#e2e8f0';
 
-  if (theme === 'mono') {
-    baseAccent = isDark ? '#cbd5e1' : '#334155';
-    baseAccentSoft = isDark ? '#334155' : '#e2e8f0';
-    baseAccentText = isDark ? '#f1f5f9' : '#0f172a';
-    surface = isDark ? '#18181b' : '#ffffff';
-    surfaceSoft = isDark ? '#27272a' : '#fafafa';
-    surfaceMuted = isDark ? '#3f3f46' : '#f4f4f5';
+  if (theme === 'slate') {
+    baseAccent = isDark ? '#f59e0b' : '#b45309';
+    baseAccentSoft = isDark ? '#3b2912' : '#fef3c7';
+    baseAccentText = isDark ? '#fcd34d' : '#92400e';
+    surface = isDark ? '#1c1917' : '#fffdf9';
+    surfaceSoft = isDark ? '#292524' : '#faf7f2';
+    surfaceMuted = isDark ? '#44403c' : '#f5f0e6';
+    borderSubtle = isDark ? '#44403c' : '#e7e0d4';
+    track = isDark ? '#44403c' : '#e7e5e4';
+  } else if (theme === 'sage') {
+    baseAccent = isDark ? '#4ade80' : '#15803d';
+    baseAccentSoft = isDark ? '#143322' : '#dcfce7';
+    baseAccentText = isDark ? '#86efac' : '#166534';
+    surface = isDark ? '#141d18' : '#f9fbf9';
+    surfaceSoft = isDark ? '#1c2822' : '#f2f7f3';
+    surfaceMuted = isDark ? '#27382f' : '#e6f0e8';
+    borderSubtle = isDark ? '#2a3d33' : '#d4e2d7';
+    track = isDark ? '#2a3d33' : '#dce8df';
+  } else if (theme === 'terracotta') {
+    baseAccent = isDark ? '#fb923c' : '#c2410c';
+    baseAccentSoft = isDark ? '#3d1f14' : '#ffedd5';
+    baseAccentText = isDark ? '#fdba74' : '#9a3412';
+    surface = isDark ? '#211815' : '#fffaf7';
+    surfaceSoft = isDark ? '#2d211d' : '#fdf2eb';
+    surfaceMuted = isDark ? '#3f2e28' : '#f7e5da';
+    borderSubtle = isDark ? '#47342d' : '#ead4c6';
+    track = isDark ? '#47342d' : '#edd9cc';
+  } else if (theme === 'rose') {
+    baseAccent = isDark ? '#f472b6' : '#be185d';
+    baseAccentSoft = isDark ? '#3d172c' : '#fce7f3';
+    baseAccentText = isDark ? '#f9a8d4' : '#9d174d';
+    surface = isDark ? '#21171e' : '#fffafb';
+    surfaceSoft = isDark ? '#2d1f29' : '#fdf2f6';
+    surfaceMuted = isDark ? '#3f2c3a' : '#f6e4ec';
+    borderSubtle = isDark ? '#4a3344' : '#e8d0dc';
+    track = isDark ? '#4a3344' : '#ecd6e1';
+  } else if (theme === 'cobalt') {
+    baseAccent = isDark ? '#60a5fa' : '#1d4ed8';
+    baseAccentSoft = isDark ? '#172554' : '#dbeafe';
+    baseAccentText = isDark ? '#93c5fd' : '#1e40af';
+    surface = isDark ? '#131b2b' : '#fafcff';
+    surfaceSoft = isDark ? '#1b263b' : '#f1f6fd';
+    surfaceMuted = isDark ? '#25344f' : '#e3ecf9';
+    borderSubtle = isDark ? '#2b3d5c' : '#cedcf0';
+    track = isDark ? '#2b3d5c' : '#d5e2f4';
+  } else if (theme === 'graphite' || theme === 'mono') {
+    baseAccent = isDark ? '#d4d4d8' : '#3f3f46';
+    baseAccentSoft = isDark ? '#27272a' : '#e4e4e7';
+    baseAccentText = isDark ? '#f4f4f5' : '#18181b';
+    surface = isDark ? '#18181b' : '#fafafa';
+    surfaceSoft = isDark ? '#232327' : '#f4f4f5';
+    surfaceMuted = isDark ? '#323238' : '#e4e4e7';
     borderSubtle = isDark ? '#3f3f46' : '#d4d4d8';
     track = isDark ? '#3f3f46' : '#e4e4e7';
   } else if (theme === 'ocean') {
@@ -94,15 +148,6 @@ export function resolveWireframePalette(
     surfaceMuted = isDark ? '#1e3a5f' : '#e0f2fe';
     borderSubtle = isDark ? '#1e3a5f' : '#bae6fd';
     track = isDark ? '#1e3a5f' : '#dbeafe';
-  } else if (theme === 'slate') {
-    baseAccent = isDark ? '#f59e0b' : '#b45309';
-    baseAccentSoft = isDark ? '#3b2912' : '#fef3c7';
-    baseAccentText = isDark ? '#fcd34d' : '#92400e';
-    surface = isDark ? '#1c1917' : '#fffdf9';
-    surfaceSoft = isDark ? '#292524' : '#faf7f2';
-    surfaceMuted = isDark ? '#44403c' : '#f5f0e6';
-    borderSubtle = isDark ? '#44403c' : '#e7e0d4';
-    track = isDark ? '#44403c' : '#e7e5e4';
   }
 
   // Keep border stroke independent from theme accent so changing border color never hijacks buttons/badges

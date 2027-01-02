@@ -10,16 +10,17 @@ import {
   IconChevronUp,
   IconFileCode,
   IconFileText,
+  IconFocus2,
   IconKeyboard,
   IconGridDots,
   IconMap2,
   IconMagnet,
+  IconMinimize,
   IconMoon,
   IconPalette,
   IconPaletteOff,
   IconPlus,
   IconRotateClockwise,
-  IconScribble,
   IconSearch,
   IconSquareDashed,
   IconStack2,
@@ -47,6 +48,8 @@ import { ICON_BY_ID, WIREFRAME_ICONS } from './data/icons';
 import { createDefaultTableData, NOTE_PRESET_BY_ID, NOTE_PRESETS, STAMP_PRESET_BY_ID, STAMP_PRESETS, tableDataToText } from './data/notes';
 import { applyThemeToDocument, SOFT_AUTUMN_COLORS } from './theme/tokens';
 import { WIREFRAME_THEME_OPTIONS } from './theme/wireframeTheme';
+import { RENDER_MODE_BY_ID, RENDER_MODE_OPTIONS, resolveRenderSurface } from './utils/renderModeContext';
+import { buildCanvasBlockAt, CANVAS_BLOCK_BY_ID } from './data/canvasBlocks';
 import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from './data/templates';
 import { applyAutoLayout, enforceFrameZOrder, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked } from './utils/autoLayout';
 import { getBounds, screenToWorld, snapVal, topmostElementAt } from './utils/geometry';
@@ -104,19 +107,47 @@ function layerName(el: CanvasElement) {
   return title ? `${title} (${name})` : name;
 }
 
-function findOpenPlacement(elements: CanvasElement[], baseX: number, baseY: number) {
-  let x = Math.round(baseX);
+function findOpenPlacement(
+  elements: CanvasElement[],
+  baseX: number,
+  baseY: number,
+  w = 160,
+  h = 100,
+  gap = 36,
+) {
+  const startX = Math.round(baseX);
+  let x = startX;
   let y = Math.round(baseY);
-  const step = 32;
-  for (let attempt = 0; attempt < 16; attempt++) {
-    const collides = elements.some(
-      (el) => !el.hidden && Math.abs(el.x - x) < 18 && Math.abs(el.y - y) < 18,
+  const boxes = elements.filter((el) => !el.hidden).map((el) => getBounds(el));
+  if (boxes.length === 0) return { x, y };
+
+  const rowRightLimit = startX + Math.max(1280, Math.round(w * 2.5));
+  let rowMaxBottom = y + h;
+
+  for (let attempt = 0; attempt < 60; attempt++) {
+    const overlapping = boxes.filter(
+      (b) =>
+        x < b.x + b.w + gap &&
+        x + w + gap > b.x &&
+        y < b.y + b.h + gap &&
+        y + h + gap > b.y,
     );
-    if (!collides) break;
-    x += step;
-    y += step;
+    if (overlapping.length === 0) {
+      return { x: Math.round(x), y: Math.round(y) };
+    }
+    for (const b of overlapping) {
+      if (b.y + b.h > rowMaxBottom) rowMaxBottom = b.y + b.h;
+    }
+    const nextX = Math.max(...overlapping.map((b) => b.x + b.w)) + gap;
+    if (nextX + w <= rowRightLimit) {
+      x = nextX;
+    } else {
+      x = startX;
+      y = Math.max(y + h + gap, rowMaxBottom + gap);
+      rowMaxBottom = y + h;
+    }
   }
-  return { x, y };
+  return { x: Math.round(x), y: Math.round(y) };
 }
 
 export default function App() {
@@ -126,6 +157,8 @@ export default function App() {
     gridMode: state.gridMode,
     pageBackground: state.pageBackground,
     sketchMode: state.sketchMode,
+    renderMode: state.renderMode,
+    zenMode: state.zenMode,
     snapToGrid: state.snapToGrid,
     saveError: state.saveError,
     showMinimap: state.showMinimap,
@@ -139,11 +172,14 @@ export default function App() {
     setPageBackground: state.setPageBackground,
     setTheme: state.setTheme,
     setWireframeTheme: state.setWireframeTheme,
+    setRenderMode: state.setRenderMode,
+    toggleZenMode: state.toggleZenMode,
+    setZenMode: state.setZenMode,
     setTool: state.setTool,
     toggleSketchMode: state.toggleSketchMode,
     toggleSnap: state.toggleSnap,
   })));
-  const { theme, gridMode, sketchMode } = store;
+  const { theme, gridMode, renderMode, zenMode } = store;
   const activePageName = useBoardStore((state) => state.pages.find((page) => page.id === state.activePageId)?.name ?? 'Current page');
   const stageRef = useRef<CanvasStageHandle | null>(null);
   const minimapRef = useRef<BoardMinimapHandle | null>(null);
@@ -153,6 +189,7 @@ export default function App() {
   const editorHeaderRef = useRef<HTMLElement | null>(null);
   const editorDockRef = useRef<HTMLDivElement | null>(null);
   const getFitInsets = useCallback(() => {
+    if (useBoardStore.getState().zenMode) return { top: 24, bottom: 24 };
     const header = editorHeaderRef.current?.getBoundingClientRect();
     const dock = editorDockRef.current?.getBoundingClientRect();
     return {
@@ -627,6 +664,12 @@ export default function App() {
         setCmdQuery('');
         return;
       }
+      if ((e.metaKey || e.ctrlKey) && e.key === '\\') {
+        e.preventDefault();
+        st.toggleZenMode();
+        notify(!st.zenMode ? 'Focus Mode On (Ctrl+\\ to exit)' : 'Focus Mode Off');
+        return;
+      }
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
         e.preventDefault();
         setFindOpen(true);
@@ -740,7 +783,7 @@ export default function App() {
       const current = useBoardStore.getState();
       if (!def || current.activePageId !== pageId) return;
       const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-      const pos = findOpenPlacement(current.elements, center.x - def.w / 2, center.y - def.h / 2);
+      const pos = findOpenPlacement(current.elements, center.x - def.w / 2, center.y - def.h / 2, def.w, def.h);
       const element = makeEl(def.id, {
         x: pos.x,
         y: pos.y,
@@ -760,7 +803,7 @@ export default function App() {
     const def = ICON_BY_ID[iconId];
     if (!def) return;
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - 16, center.y - 16);
+    const pos = findOpenPlacement(current.elements, center.x - 16, center.y - 16, 32, 32, 24);
     const element = makeEl('icon', {
       x: pos.x,
       y: pos.y,
@@ -782,7 +825,7 @@ export default function App() {
     const w = shapeType === 'divider' ? 240 : shapeType === 'placeholder' ? 200 : 120;
     const h = shapeType === 'divider' ? 12 : shapeType === 'placeholder' ? 130 : 100;
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2, w, h);
     const element = makeEl(shapeType, {
       x: pos.x,
       y: pos.y,
@@ -804,7 +847,7 @@ export default function App() {
     if (!preset) return;
     const current = useBoardStore.getState();
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - preset.w / 2, center.y - preset.h / 2);
+    const pos = findOpenPlacement(current.elements, center.x - preset.w / 2, center.y - preset.h / 2, preset.w, preset.h);
     const element = makeEl(preset.type, {
       x: pos.x,
       y: pos.y,
@@ -828,7 +871,7 @@ export default function App() {
   const insertStickyVariant = (variant: StickyVariant) => {
     const current = useBoardStore.getState();
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - 92, center.y - 82);
+    const pos = findOpenPlacement(current.elements, center.x - 92, center.y - 82, 184, 164);
     const fill = current.style.fill && current.style.fill !== 'transparent' ? current.style.fill : '#fef08a';
     const element = makeEl('sticky', {
       x: pos.x,
@@ -854,7 +897,7 @@ export default function App() {
     if (!st) return;
     const current = useBoardStore.getState();
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - st.w / 2, center.y - st.h / 2);
+    const pos = findOpenPlacement(current.elements, center.x - st.w / 2, center.y - st.h / 2, st.w, st.h, 24);
     const element = makeEl('stamp', {
       x: pos.x,
       y: pos.y,
@@ -878,7 +921,7 @@ export default function App() {
     const w = orientation === 'vertical' ? 760 : 840;
     const h = orientation === 'vertical' ? 480 : 440;
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2, w, h, 40);
     const element = makeEl('swimlane', {
       x: pos.x,
       y: pos.y,
@@ -905,7 +948,7 @@ export default function App() {
     const w = preset === 'basic' ? 420 : 540;
     const h = preset === 'basic' ? 180 : 220;
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
+    const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2, w, h, 40);
     const element = makeEl('table', {
       x: pos.x,
       y: pos.y,
@@ -924,48 +967,46 @@ export default function App() {
   };
 
   const insertBlock = (blockId: string) => {
-    if (blockId === 'table-basic') return insertTable('basic');
-    if (blockId === 'table-matrix') return insertTable('matrix');
-    if (blockId === 'table-journey') return insertTable('journey');
-    if (blockId === 'swimlane-h') return insertSwimlane('horizontal');
-    if (blockId === 'swimlane-v') return insertSwimlane('vertical');
     const current = useBoardStore.getState();
     const center = stageRef.current?.center() ?? screenToWorld(window.innerWidth / 2, window.innerHeight / 2, current.camera);
-    if (blockId.startsWith('frame-')) {
-      const dims: Record<string, [number, number, string]> = {
-        'frame-mobile': [390, 844, 'Mobile'],
-        'frame-tablet': [768, 1024, 'Tablet'],
-        'frame-desktop': [1440, 900, 'Desktop'],
-        'frame-slide': [1280, 720, 'Slide'],
-      };
-      const [w, h, prefix] = dims[blockId] ?? [390, 844, 'Frame'];
-      const pos = findOpenPlacement(current.elements, center.x - w / 2, center.y - h / 2);
-      const n = current.elements.filter((x) => x.type === 'frame').length + 1;
-      const frame = makeEl('frame', { x: pos.x, y: pos.y, w, h, fill: 'transparent', radius: 12, text: `${prefix} ${n}` });
-      current.setElements([...current.elements, frame], true);
-      current.setSelectedIds([frame.id]);
-      current.setTool('select');
-      notify(`Added ${prefix} Frame (${w}×${h})`);
-      return;
+    const frameCount = current.elements.filter((x) => x.type === 'frame').length;
+    const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+    const raw = buildCanvasBlockAt(blockId, 0, 0, {
+      frameCount,
+      maxPin,
+      stroke: current.style.stroke,
+    });
+    if (raw.length === 0) return;
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const el of raw) {
+      const b = getBounds(el);
+      if (b.x < minX) minX = b.x;
+      if (b.y < minY) minY = b.y;
+      if (b.x + b.w > maxX) maxX = b.x + b.w;
+      if (b.y + b.h > maxY) maxY = b.y + b.h;
     }
-    if (blockId === 'pin') {
-      const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
-      const pos = findOpenPlacement(current.elements, center.x - 14, center.y - 14);
-      const el = makeEl('pin', { x: pos.x, y: pos.y, w: 28, h: 28, stroke: '#ffffff', fill: '#4f46e5', fontSize: 12, pinNumber: maxPin + 1, text: 'Spec note' });
-      current.setElements([...current.elements, el], true);
-      current.setSelectedIds([el.id]);
-      current.setTool('select');
-      notify(`Added Pin #${maxPin + 1}`);
-      return;
-    }
-    if (blockId === 'callout') {
-      const pos = findOpenPlacement(current.elements, center.x - 110, center.y - 48);
-      const el = makeEl('callout', { x: pos.x, y: pos.y, w: 220, h: 96, stroke: current.style.stroke, fill: '#fef9c3', radius: 12, text: 'Callout note' });
-      current.setElements([...current.elements, el], true);
-      current.setSelectedIds([el.id]);
-      current.setTool('select');
-      notify('Added Callout Bubble');
-    }
+    const bw = Math.max(24, maxX - minX);
+    const bh = Math.max(24, maxY - minY);
+    const pos = findOpenPlacement(current.elements, center.x - bw / 2, center.y - bh / 2, bw, bh, 40);
+    const dx = Math.round(pos.x - minX);
+    const dy = Math.round(pos.y - minY);
+    const created = raw.map((el) => ({
+      ...el,
+      x: el.x + dx,
+      y: el.y + dy,
+      ...(el.x2 !== undefined ? { x2: el.x2 + dx } : {}),
+      ...(el.y2 !== undefined ? { y2: el.y2 + dy } : {}),
+      ...(el.points ? { points: el.points.map((p) => ({ x: p.x + dx, y: p.y + dy })) } : {}),
+    }));
+    const next = [...current.elements, ...created];
+    enforceFrameZOrder(next);
+    current.setElements(next, true);
+    current.setSelectedIds(created.map((el) => el.id));
+    current.setTool('select');
+    notify(`Added ${CANVAS_BLOCK_BY_ID[blockId]?.name ?? 'Canvas Block'}`);
   };
 
   const closeExport = () => {
@@ -1008,12 +1049,14 @@ export default function App() {
         setBackupError('Nothing selected to export.');
         return;
       }
+      const surface = resolveRenderSurface(current.renderMode, current.pageBackground, current.theme);
       const options = {
-        theme: current.theme,
+        theme: surface.effectiveTheme,
         sketchMode: current.sketchMode,
+        renderMode: current.renderMode,
         wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
-        background: current.pageBackground || (current.theme === 'dark' ? '#121215' : '#f8f9fa'),
+        background: surface.background,
       };
       let blob: Blob;
       if (format === 'svg') {
@@ -1048,6 +1091,7 @@ export default function App() {
       const blob = await exportPagesToPdf(doc.pages, {
         theme: current.theme,
         sketchMode: current.sketchMode,
+        renderMode: current.renderMode,
         wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
       });
@@ -1071,12 +1115,14 @@ export default function App() {
       }
       await document.fonts.ready;
       const { exportElementsToPng } = await import('./utils/exportPng');
+      const surface = resolveRenderSurface(current.renderMode, current.pageBackground, current.theme);
       const blob = await exportElementsToPng(current.elements, {
-        theme: current.theme,
+        theme: surface.effectiveTheme,
         sketchMode: current.sketchMode,
+        renderMode: current.renderMode,
         wireframeTheme: current.wireframeTheme,
         font: HAND_FONTS.find((item) => item.id === current.canvasFont)?.family,
-        background: current.pageBackground || (current.theme === 'dark' ? '#121215' : '#f8f9fa'),
+        background: surface.background,
       });
       await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
       closeExport();
@@ -1201,6 +1247,21 @@ export default function App() {
         onMediaToast={notify}
       />
 
+      {zenMode && (
+        <AriaButton
+          onPress={() => { store.setZenMode(false); notify('Focus Mode Off'); }}
+          title="Exit Focus Mode (Ctrl+\\)"
+          aria-label="Exit Focus Mode"
+          className={`fixed top-4 right-4 z-40 h-9 gap-2 rounded-2xl border px-3 text-xs font-semibold ${island} ${hoverItem}`}
+        >
+          <IconMinimize size={16} stroke={2} aria-hidden="true" />
+          <span>Exit Focus</span>
+          <kbd className={`rounded px-1.5 py-0.5 font-mono text-[10px] ${isDark ? 'bg-white/10 text-slate-300' : 'bg-black/5 text-slate-600'}`}>Ctrl+\</kbd>
+        </AriaButton>
+      )}
+
+      {!zenMode && (
+      <>
       {/* TOP HEADER: Centered Excalidraw-style Floating Tools Dock + Library Popover */}
       <header ref={editorHeaderRef} className="pointer-events-none fixed top-4 left-4 right-4 z-30 flex items-center justify-center">
         <DrawingDock
@@ -1236,12 +1297,12 @@ export default function App() {
         </Suspense>
       )}
 
-      {/* LEFT VERTICAL UTILITY STRIP: Workspace, Canvas Appearance, Export & Clear */}
+      {/* LEFT VERTICAL UTILITY STRIP: Workspace, Input & File Actions (compact 7-item rail — clears top dock & bottom zoom) */}
       <aside className="pointer-events-none fixed top-1/2 left-4 z-30 -translate-y-1/2">
         <AriaToolbar
           aria-label="Board utilities"
           orientation="vertical"
-          className={`pointer-events-auto flex max-h-[calc(100vh-160px)] flex-col items-center gap-1 overflow-y-auto no-scrollbar rounded-2xl border p-2 ${island}`}
+          className={`pointer-events-auto flex max-h-[calc(100vh-176px)] flex-col items-center gap-1 overflow-y-auto no-scrollbar rounded-2xl border p-2 ${island}`}
         >
           <PageMenu isDark={isDark} hoverItem={hoverItem} activePill={activePill} notify={notify}
             requestDelete={requestDelete} buttonRef={pageMenuRef} onOpen={() => setLayersOpen(false)} />
@@ -1275,227 +1336,6 @@ export default function App() {
             <IconMagnet size={20} stroke={2} />
           </AriaToggle>
 
-          <AriaPopover
-            isDark={isDark}
-            placement="right"
-            title="Page background & grid style"
-            aria-label="Page background and grid style"
-            triggerClassName={`relative h-10 w-10 shrink-0 rounded-xl ${store.pageBackground ? activePill : hoverItem}`}
-            popoverClassName="w-[292px] p-3"
-            trigger={
-              <span className="relative inline-flex items-center justify-center">
-                <IconGridDots size={20} stroke={2} />
-                {store.pageBackground && (
-                  <span
-                    className="absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full border border-white shadow-xs"
-                    style={{ backgroundColor: store.pageBackground }}
-                  />
-                )}
-              </span>
-            }
-          >
-            <div className="flex flex-col gap-3 text-[11px]">
-              <div className="flex flex-col gap-1.5">
-                <div className="flex items-center justify-between">
-                  <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Page Background</span>
-                  <div className="flex items-center gap-1">
-                    <AriaButton
-                      onPress={() => store.setPageBackground(undefined)}
-                      title={isDark ? 'Theme Default (Dark)' : 'Theme Default (Light)'}
-                      aria-label="Default theme background"
-                      className={`h-7 w-7 rounded-lg border ${!store.pageBackground ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
-                    >
-                      <IconPaletteOff size={15} stroke={2} />
-                    </AriaButton>
-                    {store.pageBackground && (
-                      <AriaButton
-                        onPress={() => store.setPageBackground(undefined)}
-                        title="Reset background"
-                        aria-label="Reset background"
-                        className={`h-7 w-7 rounded-lg ${hoverItem}`}
-                      >
-                        <IconRotateClockwise size={14} stroke={2} />
-                      </AriaButton>
-                    )}
-                  </div>
-                </div>
-                <div className="grid grid-cols-9 gap-1">
-                  {['#ffffff', '#f8fafc', '#f1f5f9', '#e2e8f0', '#121215', '#1e293b', '#eff6ff', '#f0fdf4', '#faf5ff'].map((color) => {
-                    const isSel = store.pageBackground === color;
-                    return (
-                      <AriaButton
-                        key={color}
-                        onPress={() => store.setPageBackground(color)}
-                        title={color}
-                        aria-label={`Page background ${color}`}
-                        className={`h-6.5 w-6.5 rounded-md border-2 ${isSel ? 'scale-110 border-[#6965db] ring-1 ring-[#6965db]/40' : 'border-transparent hover:border-[#6965db]/50'}`}
-                      >
-                        <span className={`h-5 w-5 rounded-[4px] border shadow-xs ${isDark ? 'border-white/25' : 'border-black/15'}`} style={{ backgroundColor: color }} />
-                      </AriaButton>
-                    );
-                  })}
-                </div>
-                <div role="group" aria-label="Soft Autumn Palette" className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
-                  {SOFT_AUTUMN_COLORS.map((color) => {
-                    const isSel = store.pageBackground === color;
-                    return (
-                      <AriaButton
-                        key={color}
-                        onPress={() => store.setPageBackground(color)}
-                        title={color}
-                        aria-label={`Page background ${color}`}
-                        className={`h-6.5 w-6.5 rounded-md border-2 ${isSel ? 'scale-110 border-[#6965db] ring-1 ring-[#6965db]/40' : 'border-transparent hover:border-[#6965db]/50'}`}
-                      >
-                        <span className="h-5 w-5 rounded-[4px] border border-black/15 shadow-xs" style={{ backgroundColor: color }} />
-                      </AriaButton>
-                    );
-                  })}
-                </div>
-                <form
-                  className="mt-1 flex items-center gap-1.5"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    const v = bgHexDraft.trim();
-                    if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) store.setPageBackground(v);
-                  }}
-                >
-                  <label
-                    title="Open background color wheel"
-                    className={`relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
-                    style={{ backgroundColor: store.pageBackground || (isDark ? '#121215' : '#f8f9fa') }}
-                  >
-                    <input
-                      type="color"
-                      aria-label="Custom background color wheel"
-                      value={store.pageBackground && /^#[0-9a-f]{6}$/i.test(store.pageBackground) ? store.pageBackground : (isDark ? '#121215' : '#f8f9fa')}
-                      onChange={(e) => {
-                        const next = e.target.value.toLowerCase();
-                        setBgHexDraft(next);
-                        store.setPageBackground(next);
-                      }}
-                      className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
-                    />
-                  </label>
-                  <input
-                    type="text"
-                    aria-label="Custom background hex color"
-                    placeholder={store.pageBackground || '#f8f9fa'}
-                    value={bgHexDraft}
-                    onChange={(e) => setBgHexDraft(e.target.value)}
-                    className={`min-w-0 flex-1 rounded-lg border px-2 py-1 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}
-                  />
-                  <AriaButton
-                    type="submit"
-                    isDisabled={!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(bgHexDraft.trim())}
-                    className="h-7 rounded-lg bg-[#6965db] px-2.5 text-[11px] font-semibold text-white"
-                  >
-                    Apply
-                  </AriaButton>
-                </form>
-              </div>
-
-              <div className={`h-px w-full ${divider}`} />
-
-              <div className="flex flex-col gap-1.5">
-                <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Background Style</span>
-                <div className="grid grid-cols-4 gap-1.5">
-                  {([
-                    { id: 'dots' as GridMode, label: 'Dotted', icon: <IconDots size={16} stroke={2} /> },
-                    { id: 'lines' as GridMode, label: 'Grid', icon: <IconBorderAll size={16} stroke={2} /> },
-                    { id: 'cross' as GridMode, label: 'Cross', icon: <IconPlus size={16} stroke={2} /> },
-                    { id: 'none' as GridMode, label: 'Plain', icon: <IconSquareDashed size={16} stroke={2} /> },
-                  ]).map((opt) => {
-                    const isSel = gridMode === opt.id;
-                    return (
-                      <AriaToggle
-                        key={opt.id}
-                        isSelected={isSel}
-                        onChange={() => store.setGridMode(opt.id)}
-                        title={opt.label}
-                        aria-label={opt.label}
-                        className={`h-11 w-full flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${isSel ? activePill : hoverItem}`}
-                      >
-                        {opt.icon}
-                        <span>{opt.label}</span>
-                      </AriaToggle>
-                    );
-                  })}
-                </div>
-              </div>
-            </div>
-          </AriaPopover>
-
-          {(() => {
-            const activeWfTheme = WIREFRAME_THEME_OPTIONS.find((opt) => opt.id === store.wireframeTheme) ?? WIREFRAME_THEME_OPTIONS[0];
-            return (
-              <AriaPopover
-                isDark={isDark}
-                placement="right"
-                title={`Wireframe Style: ${activeWfTheme.label}`}
-                aria-label="Wireframe style theme"
-                triggerClassName={`relative h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
-                popoverClassName="w-64 p-3"
-                trigger={
-                  <span className="relative inline-flex items-center justify-center">
-                    <IconPalette size={20} stroke={2} />
-                    <span
-                      className={`absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full border shadow-xs ${isDark ? 'border-[#232329]' : 'border-white'}`}
-                      style={{ backgroundColor: activeWfTheme.swatch }}
-                    />
-                  </span>
-                }
-              >
-                {(close) => (
-                  <div className="flex flex-col gap-2 text-[11px]">
-                    <div className="flex items-center justify-between px-0.5">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Wireframe Style</span>
-                      <span className="text-[10px] opacity-50">Canvas & Library</span>
-                    </div>
-                    <div className="flex flex-col gap-1" role="group" aria-label="Wireframe style themes">
-                      {WIREFRAME_THEME_OPTIONS.map((opt) => {
-                        const isSel = store.wireframeTheme === opt.id;
-                        return (
-                          <AriaButton
-                            key={opt.id}
-                            onPress={() => {
-                              store.setWireframeTheme(opt.id);
-                              notify(`Wireframe Style: ${opt.label}`);
-                              close();
-                            }}
-                            aria-label={`${opt.label} wireframe style`}
-                            className={`h-auto w-full !justify-between gap-2.5 rounded-xl px-2.5 py-2 text-left ${isSel ? activePill : hoverItem}`}
-                          >
-                            <span className="flex min-w-0 items-center gap-2.5">
-                              <span
-                                className={`h-3.5 w-3.5 shrink-0 rounded-full border shadow-xs ${isSel ? 'border-white/70' : isDark ? 'border-white/20' : 'border-black/15'}`}
-                                style={{ backgroundColor: opt.swatch }}
-                              />
-                              <span className="flex min-w-0 flex-col">
-                                <span className="text-xs font-semibold leading-tight">{opt.label}</span>
-                                <span className={`truncate text-[10px] leading-tight ${isSel ? 'text-white/80' : 'opacity-60'}`}>{opt.desc}</span>
-                              </span>
-                            </span>
-                            {isSel && <IconCheck size={15} stroke={2.4} className="shrink-0" />}
-                          </AriaButton>
-                        );
-                      })}
-                    </div>
-                  </div>
-                )}
-              </AriaPopover>
-            );
-          })()}
-
-          <AriaToggle
-            isSelected={sketchMode}
-            onChange={() => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); }}
-            title={sketchMode ? 'Low-Fi Sketch Mode: On' : 'Low-Fi Sketch Mode: Off'}
-            aria-label="Toggle Low-Fi Sketch Mode"
-            className={`h-10 w-10 shrink-0 rounded-xl ${sketchMode ? activePill : hoverItem}`}
-          >
-            <IconScribble size={20} stroke={2} />
-          </AriaToggle>
-
           <AriaToggle
             isSelected={store.penOnlyDrawing}
             onChange={store.togglePenOnlyDrawing}
@@ -1505,34 +1345,6 @@ export default function App() {
           >
             <IconWriting size={20} stroke={2} />
           </AriaToggle>
-
-          <AriaToggle
-            isSelected={store.showMinimap}
-            onChange={store.toggleMinimap}
-            title="Toggle minimap"
-            className={`h-10 w-10 shrink-0 rounded-xl ${store.showMinimap ? activePill : hoverItem}`}
-          >
-            <IconMap2 size={20} stroke={2} />
-          </AriaToggle>
-
-          <AriaToggle
-            isSelected={isDark}
-            onChange={() => store.setTheme(isDark ? 'light' : 'dark')}
-            title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
-            className={`h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
-          >
-            {isDark ? <IconSun size={20} stroke={2} /> : <IconMoon size={20} stroke={2} />}
-          </AriaToggle>
-
-          <AriaButton
-            onPress={() => setShortcutsOpen(true)}
-            title="Keyboard Shortcuts (?)"
-            aria-label="Keyboard shortcuts"
-            className={`h-10 w-10 shrink-0 rounded-xl ${hoverItem}`}
-          >
-            <IconKeyboard size={20} stroke={2} />
-          </AriaButton>
 
           <div className={`my-1 h-px w-6 shrink-0 ${divider}`} />
 
@@ -1663,27 +1475,370 @@ export default function App() {
         </AriaToolbar>
       </aside>
 
-      {/* BOTTOM DOCK: Zoom + History (left / top-stack on mobile) & Element Options (center/right, never overlapping) */}
-      <div ref={editorDockRef} className="pointer-events-none fixed bottom-4 left-4 right-4 z-30 flex flex-col items-start gap-2.5 lg:flex-row lg:items-center lg:justify-between lg:gap-4">
-        <div className="flex shrink-0 items-center gap-2.5">
-          <AriaToolbar aria-label="Zoom controls" className={`pointer-events-auto flex items-center gap-1 rounded-2xl border p-1.5 ${island}`}>
-            <AriaButton onPress={() => stageRef.current?.zoomBy(1 / 1.15)} title="Zoom out" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
-              <IconZoomOut size={19} stroke={2} />
-            </AriaButton>
-            <CanvasZoomReadout buttonRef={zoomLabelRef} fitContent={fitContent} hoverItem={hoverItem} />
-            <AriaButton onPress={() => stageRef.current?.zoomBy(1.15)} title="Zoom in" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
-              <IconZoomIn size={19} stroke={2} />
-            </AriaButton>
-          </AriaToolbar>
-
-          <HistoryControls island={island} hoverItem={hoverItem} />
-        </div>
-
-        <div className="flex w-full min-w-0 flex-1 justify-center xl:pr-[140px] 2xl:pr-[240px]">
+      {/* BOTTOM DOCK: Balanced 3-zone bar — Zoom + History (left), Element Options (center), Canvas & View (right) */}
+      <div ref={editorDockRef} className="pointer-events-none fixed bottom-4 left-4 right-4 z-30 flex flex-col gap-2 lg:flex-row lg:items-center lg:justify-between lg:gap-3">
+        <div className="order-1 flex w-full min-w-0 justify-center lg:order-2 lg:flex-1">
           <ElementInspector stageRef={stageRef} isDark={isDark} island={island} activePill={activePill} hoverItem={hoverItem}
             divider={divider} removeElements={removeElements} notify={notify} onReplaceImage={triggerReplaceImage} />
         </div>
+
+        <div className="order-2 flex w-full flex-wrap items-center justify-between gap-2 lg:contents">
+          <div className="flex shrink-0 items-center gap-2 lg:order-1">
+            <AriaToolbar aria-label="Zoom controls" className={`pointer-events-auto flex items-center gap-1 rounded-2xl border p-1.5 ${island}`}>
+              <AriaButton onPress={() => stageRef.current?.zoomBy(1 / 1.15)} title="Zoom out" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
+                <IconZoomOut size={19} stroke={2} />
+              </AriaButton>
+              <CanvasZoomReadout buttonRef={zoomLabelRef} fitContent={fitContent} hoverItem={hoverItem} />
+              <AriaButton onPress={() => stageRef.current?.zoomBy(1.15)} title="Zoom in" className={`h-9 w-9 rounded-xl ${hoverItem}`}>
+                <IconZoomIn size={19} stroke={2} />
+              </AriaButton>
+            </AriaToolbar>
+
+            <HistoryControls island={island} hoverItem={hoverItem} />
+          </div>
+
+          <AriaToolbar
+            aria-label="Canvas and view controls"
+            className={`pointer-events-auto flex shrink-0 items-center gap-0.5 rounded-2xl border p-1.5 lg:order-3 ${island}`}
+          >
+            <AriaPopover
+              isDark={isDark}
+              placement="top"
+              title="Page background & grid style"
+              aria-label="Page background and grid style"
+              triggerClassName={`relative h-9 w-9 shrink-0 rounded-xl ${store.pageBackground ? activePill : hoverItem}`}
+              popoverClassName="w-[292px] p-3"
+              trigger={
+                <span className="relative inline-flex items-center justify-center">
+                  <IconGridDots size={19} stroke={2} />
+                  {store.pageBackground && (
+                    <span
+                      className="absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full border border-white shadow-xs"
+                      style={{ backgroundColor: store.pageBackground }}
+                    />
+                  )}
+                </span>
+              }
+            >
+              <div className="flex flex-col gap-3 text-[11px]">
+                <div className="flex flex-col gap-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Page Background</span>
+                    <div className="flex items-center gap-1">
+                      <AriaButton
+                        onPress={() => store.setPageBackground(undefined)}
+                        title={isDark ? 'Theme Default (Dark)' : 'Theme Default (Light)'}
+                        aria-label="Default theme background"
+                        className={`h-7 w-7 rounded-lg border ${!store.pageBackground ? 'border-[#6965db] bg-[#6965db] text-white' : isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+                      >
+                        <IconPaletteOff size={15} stroke={2} />
+                      </AriaButton>
+                      {store.pageBackground && (
+                        <AriaButton
+                          onPress={() => store.setPageBackground(undefined)}
+                          title="Reset background"
+                          aria-label="Reset background"
+                          className={`h-7 w-7 rounded-lg ${hoverItem}`}
+                        >
+                          <IconRotateClockwise size={14} stroke={2} />
+                        </AriaButton>
+                      )}
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-9 gap-1">
+                    {['#ffffff', '#f8fafc', '#f1f5f9', '#e2e8f0', '#121215', '#1e293b', '#eff6ff', '#f0fdf4', '#faf5ff'].map((color) => {
+                      const isSel = store.pageBackground === color;
+                      return (
+                        <AriaButton
+                          key={color}
+                          onPress={() => store.setPageBackground(color)}
+                          title={color}
+                          aria-label={`Page background ${color}`}
+                          className={`h-6.5 w-6.5 rounded-md border-2 ${isSel ? 'scale-110 border-[#6965db] ring-1 ring-[#6965db]/40' : 'border-transparent hover:border-[#6965db]/50'}`}
+                        >
+                          <span className={`h-5 w-5 rounded-[4px] border shadow-xs ${isDark ? 'border-white/25' : 'border-black/15'}`} style={{ backgroundColor: color }} />
+                        </AriaButton>
+                      );
+                    })}
+                  </div>
+                  <div role="group" aria-label="Soft Autumn Palette" className="grid max-h-36 grid-cols-9 gap-1 overflow-y-auto pr-0.5">
+                    {SOFT_AUTUMN_COLORS.map((color) => {
+                      const isSel = store.pageBackground === color;
+                      return (
+                        <AriaButton
+                          key={color}
+                          onPress={() => store.setPageBackground(color)}
+                          title={color}
+                          aria-label={`Page background ${color}`}
+                          className={`h-6.5 w-6.5 rounded-md border-2 ${isSel ? 'scale-110 border-[#6965db] ring-1 ring-[#6965db]/40' : 'border-transparent hover:border-[#6965db]/50'}`}
+                        >
+                          <span className="h-5 w-5 rounded-[4px] border border-black/15 shadow-xs" style={{ backgroundColor: color }} />
+                        </AriaButton>
+                      );
+                    })}
+                  </div>
+                  <form
+                    className="mt-1 flex items-center gap-1.5"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      const v = bgHexDraft.trim();
+                      if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(v)) store.setPageBackground(v);
+                    }}
+                  >
+                    <label
+                      title="Open background color wheel"
+                      className={`relative flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-lg border ${isDark ? 'border-[#34343f]' : 'border-[#e6e6ef]'}`}
+                      style={{ backgroundColor: store.pageBackground || (isDark ? '#121215' : '#f8f9fa') }}
+                    >
+                      <input
+                        type="color"
+                        aria-label="Custom background color wheel"
+                        value={store.pageBackground && /^#[0-9a-f]{6}$/i.test(store.pageBackground) ? store.pageBackground : (isDark ? '#121215' : '#f8f9fa')}
+                        onChange={(e) => {
+                          const next = e.target.value.toLowerCase();
+                          setBgHexDraft(next);
+                          store.setPageBackground(next);
+                        }}
+                        className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                      />
+                    </label>
+                    <input
+                      type="text"
+                      aria-label="Custom background hex color"
+                      placeholder={store.pageBackground || '#f8f9fa'}
+                      value={bgHexDraft}
+                      onChange={(e) => setBgHexDraft(e.target.value)}
+                      className={`min-w-0 flex-1 rounded-lg border px-2 py-1 font-mono text-[11px] outline-none focus:border-[#6965db] ${isDark ? 'border-[#34343f] bg-[#18181d]' : 'border-[#e6e6ef] bg-[#f7f7fb]'}`}
+                    />
+                    <AriaButton
+                      type="submit"
+                      isDisabled={!/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(bgHexDraft.trim())}
+                      className="h-7 rounded-lg bg-[#6965db] px-2.5 text-[11px] font-semibold text-white"
+                    >
+                      Apply
+                    </AriaButton>
+                  </form>
+                </div>
+
+                <div className={`h-px w-full ${divider}`} />
+
+                <div className="flex flex-col gap-1.5">
+                  <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Background Style</span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {([
+                      { id: 'dots' as GridMode, label: 'Dotted', icon: <IconDots size={16} stroke={2} /> },
+                      { id: 'lines' as GridMode, label: 'Grid', icon: <IconBorderAll size={16} stroke={2} /> },
+                      { id: 'cross' as GridMode, label: 'Cross', icon: <IconPlus size={16} stroke={2} /> },
+                      { id: 'none' as GridMode, label: 'Plain', icon: <IconSquareDashed size={16} stroke={2} /> },
+                    ]).map((opt) => {
+                      const isSel = gridMode === opt.id;
+                      return (
+                        <AriaToggle
+                          key={opt.id}
+                          isSelected={isSel}
+                          onChange={() => store.setGridMode(opt.id)}
+                          title={opt.label}
+                          aria-label={opt.label}
+                          className={`h-11 w-full flex-col gap-0.5 rounded-xl text-[10px] font-semibold ${isSel ? activePill : hoverItem}`}
+                        >
+                          {opt.icon}
+                          <span>{opt.label}</span>
+                        </AriaToggle>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </AriaPopover>
+
+            {(() => {
+              const activeWfTheme = WIREFRAME_THEME_OPTIONS.find((opt) => opt.id === store.wireframeTheme) ?? WIREFRAME_THEME_OPTIONS[0];
+              const activeRenderMode = RENDER_MODE_BY_ID[renderMode] ?? RENDER_MODE_OPTIONS[0];
+              const isCustomMode = renderMode !== 'clean';
+              const accentOverridden = renderMode !== 'clean' && renderMode !== 'sketch';
+              const fidelityModes = RENDER_MODE_OPTIONS.filter((opt) => opt.group === 'fidelity');
+              const moodModes = RENDER_MODE_OPTIONS.filter((opt) => opt.group === 'mood');
+              return (
+                <AriaPopover
+                  isDark={isDark}
+                  placement="top"
+                  title={`Board Style: ${activeRenderMode.label} · ${activeWfTheme.label}`}
+                  aria-label="Board style and render mode"
+                  triggerClassName={`relative h-9 w-9 shrink-0 rounded-xl ${isCustomMode ? activePill : hoverItem}`}
+                  popoverClassName="w-[324px] p-3 max-h-[76vh] overflow-y-auto"
+                  trigger={
+                    <span className="relative inline-flex items-center justify-center">
+                      <IconPalette size={19} stroke={2} />
+                      <span
+                        className={`absolute -right-1 -bottom-1 h-2.5 w-2.5 rounded-full border shadow-xs ${isDark ? 'border-[#232329]' : 'border-white'}`}
+                        style={{ backgroundColor: isCustomMode ? activeRenderMode.swatchAccent : activeWfTheme.swatch }}
+                      />
+                    </span>
+                  }
+                >
+                  <div className="flex flex-col gap-3 text-[11px]">
+                    {/* Fidelity Render Modes */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Render Mode</span>
+                        <span className="text-[10px] opacity-50">Live & Export</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1" role="group" aria-label="Fidelity render modes">
+                        {fidelityModes.map((opt) => {
+                          const isSel = renderMode === opt.id;
+                          return (
+                            <AriaButton
+                              key={opt.id}
+                              onPress={() => {
+                                store.setRenderMode(opt.id);
+                                notify(`Board Style: ${opt.label}`);
+                              }}
+                              title={opt.description}
+                              aria-label={`${opt.label} render mode`}
+                              className={`h-auto w-full !justify-between gap-1.5 rounded-xl px-2 py-1.5 text-left ${isSel ? activePill : hoverItem}`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className="relative flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border shadow-xs"
+                                  style={{ backgroundColor: opt.swatchBg, borderColor: opt.swatchStroke }}
+                                  aria-hidden="true"
+                                >
+                                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: opt.swatchAccent }} />
+                                </span>
+                                <span className="truncate text-[11px] font-semibold leading-tight">{opt.shortLabel}</span>
+                              </span>
+                              {isSel && <IconCheck size={13} stroke={2.5} className="shrink-0" />}
+                            </AriaButton>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    {/* Aesthetic Moods */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Aesthetic Moods</span>
+                        <span className="text-[10px] opacity-50">Full Canvas Theme</span>
+                      </div>
+                      <div className="grid grid-cols-2 gap-1" role="group" aria-label="Aesthetic mood render modes">
+                        {moodModes.map((opt) => {
+                          const isSel = renderMode === opt.id;
+                          return (
+                            <AriaButton
+                              key={opt.id}
+                              onPress={() => {
+                                store.setRenderMode(opt.id);
+                                notify(`Mood: ${opt.label}`);
+                              }}
+                              title={opt.description}
+                              aria-label={`${opt.label} mood`}
+                              className={`h-auto w-full !justify-between gap-1.5 rounded-xl px-2 py-1.5 text-left ${isSel ? activePill : hoverItem}`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className="relative flex h-4.5 w-4.5 shrink-0 items-center justify-center rounded-md border shadow-xs"
+                                  style={{ backgroundColor: opt.swatchBg, borderColor: opt.swatchStroke }}
+                                  aria-hidden="true"
+                                >
+                                  <span className="h-1.5 w-1.5 rounded-full" style={{ backgroundColor: opt.swatchAccent }} />
+                                </span>
+                                <span className="truncate text-[11px] font-semibold leading-tight">{opt.label}</span>
+                              </span>
+                              {isSel && <IconCheck size={13} stroke={2.5} className="shrink-0" />}
+                            </AriaButton>
+                          );
+                        })}
+                      </div>
+                    </div>
+
+                    <div className={`h-px w-full ${divider}`} />
+
+                    {/* Wireframe Accent Palettes */}
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center justify-between px-0.5">
+                        <span className="text-[10px] font-semibold uppercase tracking-wider opacity-65">Wireframe Accent</span>
+                        <span className="text-[10px] opacity-55">
+                          {accentOverridden ? 'Applies in Clean & Sketch' : 'Canvas & Library'}
+                        </span>
+                      </div>
+                      <div
+                        className={`grid grid-cols-2 gap-1 transition-opacity ${accentOverridden ? 'opacity-55' : ''}`}
+                        role="group"
+                        aria-label="Wireframe accent palettes"
+                      >
+                        {WIREFRAME_THEME_OPTIONS.map((opt) => {
+                          const isSel = store.wireframeTheme === opt.id;
+                          return (
+                            <AriaButton
+                              key={opt.id}
+                              onPress={() => {
+                                store.setWireframeTheme(opt.id);
+                                notify(accentOverridden ? `Wireframe Accent: ${opt.label} (visible in Clean & Sketch)` : `Wireframe Accent: ${opt.label}`);
+                              }}
+                              title={opt.desc}
+                              aria-label={`${opt.label} wireframe accent`}
+                              className={`h-auto w-full !justify-between gap-1.5 rounded-xl px-2 py-1.5 text-left ${isSel ? activePill : hoverItem}`}
+                            >
+                              <span className="flex min-w-0 items-center gap-2">
+                                <span
+                                  className={`h-3 w-3 shrink-0 rounded-full border shadow-xs ${isSel ? 'border-white/70' : isDark ? 'border-white/20' : 'border-black/15'}`}
+                                  style={{ backgroundColor: opt.swatch }}
+                                />
+                                <span className="truncate text-[11px] font-semibold leading-tight">{opt.label}</span>
+                              </span>
+                              {isSel && <IconCheck size={13} stroke={2.5} className="shrink-0" />}
+                            </AriaButton>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  </div>
+                </AriaPopover>
+              );
+            })()}
+
+            <AriaToggle
+              isSelected={zenMode}
+              onChange={() => { store.toggleZenMode(); notify(!zenMode ? 'Focus Mode On (Ctrl+\\ to exit)' : 'Focus Mode Off'); }}
+              title="Focus / Zen Mode (Ctrl+\\)"
+              aria-label="Toggle Focus Mode"
+              className={`h-9 w-9 shrink-0 rounded-xl ${zenMode ? activePill : hoverItem}`}
+            >
+              <IconFocus2 size={19} stroke={2} />
+            </AriaToggle>
+
+            <AriaToggle
+              isSelected={store.showMinimap}
+              onChange={store.toggleMinimap}
+              title="Toggle minimap"
+              className={`h-9 w-9 shrink-0 rounded-xl ${store.showMinimap ? activePill : hoverItem}`}
+            >
+              <IconMap2 size={19} stroke={2} />
+            </AriaToggle>
+
+            <AriaToggle
+              isSelected={isDark}
+              onChange={() => store.setTheme(isDark ? 'light' : 'dark')}
+              title={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              aria-label={isDark ? 'Switch to Light Mode' : 'Switch to Dark Mode'}
+              className={`h-9 w-9 shrink-0 rounded-xl ${hoverItem}`}
+            >
+              {isDark ? <IconSun size={19} stroke={2} /> : <IconMoon size={19} stroke={2} />}
+            </AriaToggle>
+
+            <AriaButton
+              onPress={() => setShortcutsOpen(true)}
+              title="Keyboard Shortcuts (?)"
+              aria-label="Keyboard shortcuts"
+              className={`h-9 w-9 shrink-0 rounded-xl ${hoverItem}`}
+            >
+              <IconKeyboard size={19} stroke={2} />
+            </AriaButton>
+          </AriaToolbar>
+        </div>
       </div>
+      </>
+      )}
 
       {layersOpen && (
         <LayersPanel initialFocus={layersFocus} close={closeLayers} removeElements={removeElements}
@@ -1706,7 +1861,13 @@ export default function App() {
               label: `Wireframe Style: ${opt.label}`,
               run: () => { store.setWireframeTheme(opt.id); notify(`Wireframe Style: ${opt.label}`); },
             })),
-            { id: 'act-sketch', group: 'View', label: sketchMode ? 'Disable Low-Fi Sketch Mode' : 'Enable Low-Fi Sketch Mode', run: () => { store.toggleSketchMode(); notify(!sketchMode ? 'Low-Fi Sketch Mode On' : 'Clean Mode On'); } },
+            ...RENDER_MODE_OPTIONS.map((opt) => ({
+              id: `act-render-${opt.id}`,
+              group: 'Render Mode',
+              label: `Render Mode: ${opt.label}`,
+              run: () => { store.setRenderMode(opt.id); notify(`Render Mode: ${opt.label}`); },
+            })),
+            { id: 'act-zen', group: 'View', shortcut: 'Ctrl+\\', label: zenMode ? 'Exit Focus / Zen Mode' : 'Enter Focus / Zen Mode', run: () => { store.toggleZenMode(); notify(!zenMode ? 'Focus Mode On (Ctrl+\\ to exit)' : 'Focus Mode Off'); } },
             { id: 'act-layers', group: 'View', shortcut: 'Enter', label: layersOpen ? 'Hide Layers Panel' : 'Open Layers Panel', run: () => layersOpen ? closeLayers() : openLayers(layersToggleRef.current) },
             { id: 'act-page', group: 'Pages', label: 'Add New Page', run: () => { store.addPage(); notify('New page created'); } },
             { id: 'act-pin', group: 'Insert', shortcut: 'N', label: 'Add Annotation Pin', run: () => store.setTool('pin') },
@@ -1855,6 +2016,7 @@ export default function App() {
             ['Copy / Cut / Paste', 'Ctrl+C / X / V'],
             ['Wireframe Library', 'W'],
             ['Command Palette / Find', 'Ctrl+K / F'],
+            ['Focus / Zen Mode', 'Ctrl+\\'],
             ['Select All / Undo / Redo', 'Ctrl+A / Z / ⇧Z'],
             ['Fit / Zoom / Edit Text', '0 / ± / F2'],
           ] as [string, string][]).map(([label, keys]) => (

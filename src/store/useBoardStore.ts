@@ -7,6 +7,7 @@ import {
   type GridMode,
   type HandFontId,
   type Point,
+  type RenderMode,
   type StyleState,
   type ThemeMode,
   type ToolType,
@@ -138,6 +139,8 @@ interface BoardStore {
   pageBackground: string | undefined;
   snapToGrid: boolean;
   sketchMode: boolean;
+  renderMode: RenderMode;
+  zenMode: boolean;
   showMinimap: boolean;
   penOnlyDrawing: boolean;
   tool: ToolType;
@@ -165,6 +168,9 @@ interface BoardStore {
   cycleGrid: () => void;
   toggleSnap: () => void;
   toggleSketchMode: () => void;
+  setRenderMode: (mode: RenderMode) => void;
+  toggleZenMode: () => void;
+  setZenMode: (zen: boolean) => void;
   toggleMinimap: () => void;
   togglePenOnlyDrawing: () => void;
   setTool: (tool: ToolType) => void;
@@ -223,6 +229,7 @@ export function getBoardDocument(s: BoardStore): PersistedBoard {
     gridMode: s.gridMode,
     snapToGrid: s.snapToGrid,
     sketchMode: s.sketchMode,
+    ...(s.renderMode !== 'clean' && s.renderMode !== 'sketch' ? { renderMode: s.renderMode } : {}),
     pages: s.pages.map((page) => page.id === s.activePageId
       ? { ...page, elements: s.elements, camera: s.camera, background: s.pageBackground }
       : page),
@@ -240,12 +247,14 @@ function updateActiveElements(state: BoardStore, elements: CanvasElement[]) {
 export const useBoardStore = create<BoardStore>((set, get) => ({
   title: 'Mobile App Pro',
   theme: 'light',
-  wireframeTheme: 'indigo',
+  wireframeTheme: 'slate',
   canvasFont: 'patrick',
   gridMode: 'dots',
   pageBackground: undefined,
   snapToGrid: false,
   sketchMode: false,
+  renderMode: 'clean',
+  zenMode: false,
   showMinimap: false,
   penOnlyDrawing: false,
   tool: 'select',
@@ -304,7 +313,19 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     scheduleSave();
   },
   toggleSnap: () => { set((s) => ({ snapToGrid: !s.snapToGrid })); scheduleSave(); },
-  toggleSketchMode: () => { set((s) => ({ sketchMode: !s.sketchMode })); scheduleSave(); },
+  toggleSketchMode: () => {
+    set((s) => {
+      const nextMode: RenderMode = s.renderMode === 'sketch' ? 'clean' : 'sketch';
+      return { renderMode: nextMode, sketchMode: nextMode === 'sketch' };
+    });
+    scheduleSave();
+  },
+  setRenderMode: (renderMode) => {
+    set({ renderMode, sketchMode: renderMode === 'sketch' });
+    scheduleSave();
+  },
+  toggleZenMode: () => set((s) => ({ zenMode: !s.zenMode })),
+  setZenMode: (zenMode) => set({ zenMode }),
   toggleMinimap: () => set((s) => ({ showMinimap: !s.showMinimap })),
   togglePenOnlyDrawing: () => set((s) => ({ penOnlyDrawing: !s.penOnlyDrawing })),
   setTool: (tool) => set({ tool }),
@@ -564,9 +585,12 @@ export const useBoardStore = create<BoardStore>((set, get) => ({
     const activePage = board.pages.find((page) => page.id === board.activePageId);
     if (!activePage) return;
     inactiveHistories.clear();
+    const renderMode: RenderMode = board.renderMode ?? (board.sketchMode ? 'sketch' : 'clean');
     set({
       ...board,
-      wireframeTheme: board.wireframeTheme ?? 'indigo',
+      wireframeTheme: board.wireframeTheme ?? 'slate',
+      renderMode,
+      sketchMode: renderMode === 'sketch',
       elements: activePage.elements,
       camera: activePage.camera,
       pageBackground: activePage.background,
@@ -648,10 +672,13 @@ async function hydrate() {
   }
   if (board) {
     const page = board.pages.find((item) => item.id === board.activePageId) ?? board.pages[0];
+    const renderMode: RenderMode = board.renderMode ?? (board.sketchMode ? 'sketch' : 'clean');
     hasSavedBoard = true;
     useBoardStore.setState({
       ...board,
-      wireframeTheme: board.wireframeTheme ?? 'indigo',
+      wireframeTheme: board.wireframeTheme ?? 'slate',
+      renderMode,
+      sketchMode: renderMode === 'sketch',
       camera: page.camera,
       elements: page.elements,
       pageBackground: page.background,

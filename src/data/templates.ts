@@ -40,63 +40,131 @@ function makeStamp(stampKind: StampKind, x: number, y: number, size = 68, rotati
   });
 }
 
+export type StarterFlowCategory = 'product' | 'architecture' | 'workshop';
+
 export const STARTER_FLOWS = [
   {
     id: 'mobile',
+    category: 'product' as StarterFlowCategory,
     title: 'Mobile FinTech Flow',
     description: '5 iOS & Android screens, decision tree, stickers & specs',
     command: 'Mobile FinTech App Flow',
   },
   {
     id: 'tablet',
+    category: 'product' as StarterFlowCategory,
     title: 'Tablet Studio & Ops',
     description: 'Landscape + portrait iPad screens, kanban, field map & notes',
     command: 'Tablet Operations & Field Suite',
   },
   {
     id: 'saas-dashboard',
+    category: 'product' as StarterFlowCategory,
     title: 'Desktop SaaS Suite',
     description: '3 desktop screens: analytics, Cmd+K audit & security settings',
     command: 'Desktop SaaS Multi-Screen Suite',
   },
   {
     id: 'web',
+    category: 'product' as StarterFlowCategory,
     title: 'Web Growth Funnel',
     description: '3 browser pages (Landing, Pricing, Demo) & conversion flowchart',
     command: 'Web Growth Funnel & Pages',
   },
   {
     id: 'ecosystem',
+    category: 'product' as StarterFlowCategory,
     title: 'Cross-Device Sync',
     description: 'Laptop, tablet, iOS, Android & watch synced via CRDT hub',
     command: 'Cross-Device Sync Ecosystem',
   },
   {
-    id: 'mindmap-brainstorm',
-    title: 'Mind Map & Brainstorm',
-    description: 'Radial product mind map, sticky clusters, votes & sprint lanes',
-    command: 'Product Mind Map & Brainstorm',
+    id: 'aws-cloud-arch',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'AWS Multi-Region Cloud',
+    description: 'CloudFront WAF, Active EKS + Aurora, SQS & EU DR failover',
+    command: 'AWS Multi-Region Cloud Architecture',
+  },
+  {
+    id: 'microservices-mesh',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Microservices & Event Mesh',
+    description: 'API Gateway, gRPC domain services, Kafka bus & OpenTelemetry',
+    command: 'Microservices & Event Mesh Architecture',
+  },
+  {
+    id: 'cicd-devsecops',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'CI/CD & DevSecOps Pipeline',
+    description: 'Git PR, SAST/SBOM gates, ArgoCD staging & Canary Prod rollout',
+    command: 'CI/CD & DevSecOps Pipeline',
+  },
+  {
+    id: 'ai-rag-platform',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Enterprise AI / RAG Platform',
+    description: 'Doc ingestion, Vector DB, hybrid reranker, guardrails & LLM eval',
+    command: 'Enterprise AI & RAG Platform',
+  },
+  {
+    id: 'c4-container',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'C4 Container Architecture',
+    description: 'Industry-standard C4 system boundary, containers & external APIs',
+    command: 'C4 Container Model Architecture',
+  },
+  {
+    id: 'data-lakehouse',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Modern Data Lakehouse',
+    description: 'Medallion Bronze/Silver/Gold, Kafka CDC, dbt, Warehouse & BI',
+    command: 'Modern Data Lakehouse Architecture',
+  },
+  {
+    id: 'zero-trust-security',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Zero-Trust Security Blueprint',
+    description: 'IdP MFA, device posture, ZTNA proxy, mTLS mesh & SIEM SOC',
+    command: 'Zero-Trust Enterprise Security Blueprint',
+  },
+  {
+    id: 'erd-database',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Enterprise ERD & Schema',
+    description: 'Multi-tenant SaaS schema: Orgs, Users, Billing, Invoices & Audit',
+    command: 'Enterprise ERD & Database Schema',
   },
   {
     id: 'system-flowchart',
-    title: 'Architecture Flowchart',
+    category: 'architecture' as StarterFlowCategory,
+    title: 'Payment System Flowchart',
     description: '3-tier swimlane architecture, gateways, queues & API specs',
     command: 'System Architecture Flowchart',
   },
   {
     id: 'auth-flow',
+    category: 'product' as StarterFlowCategory,
     title: 'Auth, SSO & 2FA Flow',
     description: '4 auth screens, SAML 2.0 decision tree, JWT payload & checklist',
     command: 'Authentication, SSO & 2FA Flow',
   },
   {
     id: 'ecommerce-checkout',
+    category: 'product' as StarterFlowCategory,
     title: 'Omnichannel Checkout',
     description: 'Mobile discovery to desktop checkout & live courier tracking',
     command: 'Omnichannel E-Commerce Checkout',
   },
   {
+    id: 'mindmap-brainstorm',
+    category: 'workshop' as StarterFlowCategory,
+    title: 'Mind Map & Brainstorm',
+    description: 'Radial product mind map, sticky clusters, votes & sprint lanes',
+    command: 'Product Mind Map & Brainstorm',
+  },
+  {
     id: 'user-journey',
+    category: 'workshop' as StarterFlowCategory,
     title: 'User Journey War Room',
     description: '4-stage swimlanes, sticky variants, journey matrix & research',
     command: 'User Journey Mapping War Room',
@@ -1064,6 +1132,556 @@ export function buildTemplate(name: StarterFlow['id']): CanvasElement[] {
         text: 'Rohan (Growth PM)\nKeep the referral modal non-blocking on the tracking screen so users see ETA first.',
       }),
       makeEl('pin', { x: 984, y: 156, w: 30, h: 30, pinNumber: 1, fill: '#059669', text: 'Support Apple Pay, Google Pay & Link 1-click' }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 11. AWS MULTI-REGION CLOUD ARCHITECTURE
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'aws-cloud-arch') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'AWS Multi-Region Cloud — Active/Passive EKS, Aurora Global & DR Failover',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+      makeStamp('approved', 772, 2, 58, -6),
+
+      // Edge & DNS Tier
+      makeEl('ellipse', { x: 40, y: 120, w: 150, h: 74, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Global Users\nWeb & Mobile' }),
+      makeEl('arrow', { x: 194, y: 157, x2: 254, y2: 157, stroke: '#0284c7', strokeWidth: 2.2, text: 'DNS' }),
+      makeEl('hexagon', { x: 258, y: 118, w: 176, h: 78, fill: '#fef3c7', stroke: '#d97706', fontWeight: 'bold', text: 'Route 53 + WAF\nHealth Checks' }),
+      makeEl('arrow', { x: 438, y: 157, x2: 500, y2: 157, stroke: '#4f46e5', strokeWidth: 2.2, text: 'Edge TLS' }),
+      makeEl('parallelogram', { x: 504, y: 120, w: 186, h: 74, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'CloudFront CDN\nEdge Caching' }),
+
+      // Primary Region Frame (us-east-1)
+      makeEl('frame', { x: 40, y: 248, w: 760, h: 430, stroke: '#0284c7', strokeStyle: 'dashed', text: 'Primary Region · us-east-1 (Active VPC 10.0.0.0/16)' }),
+      makeEl('rect', { x: 64, y: 292, w: 158, h: 74, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Application LB\nMulti-AZ Ingress' }),
+      makeEl('hexagon', { x: 274, y: 288, w: 198, h: 82, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Amazon EKS Cluster\nApp Services (3 AZ)' }),
+      makeEl('rect', { x: 530, y: 292, w: 238, h: 74, fill: '#fee2e2', stroke: '#dc2626', fontWeight: 'bold', text: 'ElastiCache Redis\nSession & Hot Cache' }),
+      makeEl('parallelogram', { x: 64, y: 430, w: 180, h: 72, fill: '#fef9c3', stroke: '#ca8a04', fontWeight: 'bold', text: 'Amazon SQS + SNS\nAsync Job Queue' }),
+      makeEl('hexagon', { x: 290, y: 426, w: 182, h: 80, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'AWS Lambda\nEvent Workers' }),
+      makeEl('rect', { x: 530, y: 428, w: 238, h: 76, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'Aurora PostgreSQL\nPrimary Writer (Multi-AZ)' }),
+      makeEl('rect', { x: 530, y: 556, w: 238, h: 76, fill: '#f1f5f9', stroke: '#475569', fontWeight: 'bold', text: 'Amazon S3 Bucket\nAssets & Encrypted Backups' }),
+
+      // Primary Region Connectors
+      makeEl('arrow', { x: 597, y: 198, x2: 143, y2: 288, stroke: '#4f46e5', strokeWidth: 2.2, connectorStyle: 'elbow', text: 'Primary Route' }),
+      makeEl('arrow', { x: 226, y: 329, x2: 270, y2: 329, stroke: '#334155', strokeWidth: 2 }),
+      makeEl('arrow', { x: 476, y: 329, x2: 526, y2: 329, stroke: '#dc2626', strokeWidth: 2, strokeStyle: 'dashed', text: '<2ms' }),
+      makeEl('arrow', { x: 373, y: 374, x2: 648, y2: 424, stroke: '#059669', strokeWidth: 2, connectorStyle: 'curved', text: 'SQL/TLS' }),
+      makeEl('arrow', { x: 310, y: 374, x2: 154, y2: 426, stroke: '#ca8a04', strokeWidth: 2, connectorStyle: 'curved', text: 'Enqueue' }),
+      makeEl('arrow', { x: 248, y: 466, x2: 286, y2: 466, stroke: '#9333ea', strokeWidth: 2 }),
+      makeEl('arrow', { x: 381, y: 510, x2: 526, y2: 594, stroke: '#475569', strokeWidth: 2, connectorStyle: 'curved', text: 'PutObject' }),
+
+      // DR Region Frame (eu-west-1)
+      makeEl('frame', { x: 870, y: 248, w: 410, h: 430, stroke: '#64748b', strokeStyle: 'dashed', text: 'DR Region · eu-west-1 (Warm Standby)' }),
+      makeEl('hexagon', { x: 912, y: 292, w: 326, h: 80, fill: '#eef2ff', stroke: '#6366f1', text: 'Standby EKS Cluster\nMin 2 Pods · Scales on Failover' }),
+      makeEl('rect', { x: 912, y: 428, w: 326, h: 76, fill: '#dcfce7', stroke: '#059669', text: 'Aurora Global Read Replica\nAsync Replication (< 1s lag)' }),
+      makeEl('rect', { x: 912, y: 556, w: 326, h: 76, fill: '#f1f5f9', stroke: '#475569', text: 'S3 Cross-Region Replica\nVersioned + KMS Encrypted' }),
+
+      // Cross-Region Replication Arrows
+      makeEl('arrow', { x: 772, y: 466, x2: 908, y2: 466, stroke: '#059669', strokeWidth: 2.4, strokeStyle: 'dashed', text: 'Global DB Sync' }),
+      makeEl('arrow', { x: 772, y: 594, x2: 908, y2: 594, stroke: '#475569', strokeWidth: 2.2, strokeStyle: 'dashed', text: 'CRR' }),
+      makeEl('arrow', { x: 694, y: 157, x2: 1075, y2: 244, stroke: '#d97706', strokeWidth: 2.2, strokeStyle: 'dotted', connectorStyle: 'elbow', text: 'Failover (< 60s)' }),
+
+      // Governance, SLA Table & IaC Snippet
+      makeEl('table', {
+        x: 40, y: 710, w: 620, h: 176, stroke: '#cbd5e1',
+        tableData: {
+          headerRow: true,
+          headerCol: true,
+          rows: [
+            ['Resilience Tier', 'Target SLA', 'RPO', 'RTO', 'Failover Mode'],
+            ['Edge / CDN', '99.99%', '0 s', '< 10 s', 'Automatic DNS'],
+            ['Compute (EKS)', '99.95%', '0 s', '< 60 s', 'Warm Standby'],
+            ['Aurora Global', '99.99%', '< 1 s', '< 60 s', 'Managed Promote'],
+          ],
+        },
+      }),
+      makeEl('code-block', {
+        x: 692, y: 710, w: 300, h: 176, fill: '#0f172a', codeLang: 'YAML',
+        text: 'region_primary: us-east-1\nregion_dr: eu-west-1\naurora_global: true\nfailover_rto_sec: 60\nwaf_managed_rules: owasp',
+      }),
+      makeEl('note-decision', {
+        x: 1020, y: 710, w: 260, h: 176, fill: '#10b981',
+        text: 'DECISION: WARM STANDBY\nCut DR hosting cost by 58% vs active-active while meeting <60s RTO SLA.',
+      }),
+      makeEl('pin', { x: 752, y: 416, w: 30, h: 30, pinNumber: 1, fill: '#059669', text: 'Quarterly failover game-day verified' }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 12. MICROSERVICES & EVENT MESH ARCHITECTURE
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'microservices-mesh') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Enterprise Microservices & Event Mesh — gRPC, Kafka Saga & Telemetry',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+      makeStamp('lightning', 772, 2, 56, -8),
+
+      makeEl('swimlane', {
+        x: 40, y: 66, w: 1220, h: 630, swimlaneOrientation: 'horizontal',
+        text: 'Ingress & BFF\nDomain Services\nEvent Mesh & Data', stroke: '#94a3b8',
+      }),
+
+      // Tier 1: Ingress & BFF
+      makeEl('rect', { x: 220, y: 112, w: 176, h: 78, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Web & Mobile BFF\nGraphQL Federation' }),
+      makeEl('hexagon', { x: 486, y: 110, w: 210, h: 82, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Kong / Envoy Gateway\nAuthN · Rate Limit · mTLS' }),
+      makeEl('rect', { x: 790, y: 112, w: 190, h: 78, fill: '#fef3c7', stroke: '#d97706', text: 'IdP / OAuth2\nJWKS Token Issuer' }),
+      makeEl('arrow', { x: 400, y: 151, x2: 482, y2: 151, stroke: '#334155', strokeWidth: 2.2, text: 'HTTPS' }),
+      makeEl('arrow', { x: 700, y: 151, x2: 786, y2: 151, stroke: '#d97706', strokeWidth: 2, strokeStyle: 'dashed', text: 'Verify JWT' }),
+
+      // Tier 2: Domain Services
+      makeEl('hexagon', { x: 220, y: 318, w: 186, h: 84, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Order Service\nSaga Orchestrator' }),
+      makeEl('hexagon', { x: 468, y: 318, w: 186, h: 84, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'Inventory Service\nStock Reservation' }),
+      makeEl('hexagon', { x: 716, y: 318, w: 186, h: 84, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'Billing Service\nStripe / Ledger' }),
+      makeEl('hexagon', { x: 964, y: 318, w: 186, h: 84, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Notification Svc\nEmail · Push · SMS' }),
+      makeEl('arrow', { x: 590, y: 196, x2: 313, y2: 314, stroke: '#4f46e5', strokeWidth: 2.2, connectorStyle: 'curved', text: 'gRPC' }),
+      makeEl('arrow', { x: 410, y: 360, x2: 464, y2: 360, stroke: '#059669', strokeWidth: 2, text: 'Reserve' }),
+      makeEl('arrow', { x: 658, y: 360, x2: 712, y2: 360, stroke: '#9333ea', strokeWidth: 2, text: 'Charge' }),
+
+      // Tier 3: Event Mesh & Data
+      makeEl('rect', { x: 220, y: 534, w: 186, h: 78, fill: '#f1f5f9', stroke: '#475569', text: 'Orders DB\nPostgres + Outbox' }),
+      makeEl('parallelogram', { x: 472, y: 534, w: 280, h: 78, fill: '#fef9c3', stroke: '#ca8a04', fontWeight: 'bold', text: 'Apache Kafka Event Mesh\norders.created · payment.ok' }),
+      makeEl('rect', { x: 810, y: 534, w: 170, h: 78, fill: '#fee2e2', stroke: '#dc2626', text: 'Dead Letter Queue\nAuto-Replay Alert' }),
+      makeEl('rect', { x: 1020, y: 534, w: 196, h: 78, fill: '#f3e8ff', stroke: '#9333ea', text: 'OpenTelemetry Hub\nGrafana · Tempo · Loki' }),
+      makeEl('arrow', { x: 313, y: 406, x2: 313, y2: 530, stroke: '#475569', strokeWidth: 2 }),
+      makeEl('arrow', { x: 560, y: 406, x2: 560, y2: 530, stroke: '#ca8a04', strokeWidth: 2, strokeStyle: 'dashed', arrowHead: 'double' }),
+      makeEl('arrow', { x: 809, y: 406, x2: 680, y2: 530, stroke: '#ca8a04', strokeWidth: 2, connectorStyle: 'curved' }),
+      makeEl('arrow', { x: 756, y: 573, x2: 806, y2: 573, stroke: '#dc2626', strokeWidth: 2, text: 'Poison' }),
+      makeEl('arrow', { x: 720, y: 530, x2: 1056, y2: 406, stroke: '#0284c7', strokeWidth: 2.2, connectorStyle: 'curved', text: 'Event Fan-out' }),
+
+      // Right-Side Specs
+      makeEl('code-block', {
+        x: 1296, y: 66, w: 316, h: 194, fill: '#0f172a', codeLang: 'JSON',
+        text: '// CloudEvents v1.0\n{\n  "type": "order.confirmed",\n  "source": "/svc/orders",\n  "traceId": "4bf92f3577b3",\n  "idempotency": "ord_7821"\n}',
+      }),
+      makeEl('note-decision', {
+        x: 1296, y: 284, w: 316, h: 138, fill: '#10b981',
+        text: 'DECISION: DB-PER-SERVICE\nZero cross-service SQL joins; communicate exclusively via gRPC or versioned Kafka events.',
+      }),
+      makeEl('note-checklist', {
+        x: 1296, y: 446, w: 316, h: 162, fill: '#fef9c3',
+        text: 'Production Readiness\n[x] mTLS via Istio mesh\n[x] Schema Registry Avro\n[x] Circuit breakers tuned\n[ ] Chaos latency injection',
+      }),
+      makeEl('pin', { x: 684, y: 522, w: 30, h: 30, pinNumber: 1, fill: '#ca8a04', text: '3-broker Kafka cluster with RF=3' }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 13. CI/CD & DEVSECOPS PIPELINE
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'cicd-devsecops') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Enterprise CI/CD & DevSecOps — PR Gates, SBOM, GitOps & Canary Prod',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+      makeStamp('rocket', 770, 0, 56, -6),
+
+      // Horizontal Pipeline Stages
+      makeEl('ellipse', { x: 40, y: 122, w: 148, h: 76, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Git PR Push\nFeature Branch' }),
+      makeEl('arrow', { x: 192, y: 160, x2: 248, y2: 160, stroke: '#334155', strokeWidth: 2.2 }),
+      makeEl('rect', { x: 252, y: 118, w: 184, h: 84, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'CI Build & Test\nLint · Unit · Coverage' }),
+      makeEl('arrow', { x: 440, y: 160, x2: 496, y2: 160, stroke: '#334155', strokeWidth: 2.2 }),
+      makeEl('hexagon', { x: 500, y: 116, w: 194, h: 88, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'DevSecOps Scan\nSAST · Trivy · SBOM' }),
+      makeEl('arrow', { x: 698, y: 160, x2: 754, y2: 160, stroke: '#9333ea', strokeWidth: 2.2 }),
+      makeEl('diamond', { x: 758, y: 108, w: 148, h: 104, fill: '#fef3c7', stroke: '#d97706', text: '0 Critical\nCVEs?' }),
+
+      // Security Fail Branch
+      makeEl('arrow', { x: 832, y: 216, x2: 832, y2: 288, stroke: '#dc2626', strokeWidth: 2.2, text: 'Block PR' }),
+      makeEl('rect', { x: 734, y: 292, w: 196, h: 72, fill: '#fee2e2', stroke: '#dc2626', fontWeight: 'bold', text: 'Fail Build & Notify\nSlack #sec-alerts' }),
+
+      // Pass Branch -> Registry -> Staging -> Prod Canary
+      makeEl('arrow', { x: 910, y: 160, x2: 970, y2: 160, stroke: '#10b981', strokeWidth: 2.2, text: 'Sign (Cosign)' }),
+      makeEl('parallelogram', { x: 974, y: 120, w: 186, h: 80, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'OCI Registry\nSigned Image' }),
+      makeEl('arrow', { x: 1164, y: 160, x2: 1222, y2: 160, stroke: '#059669', strokeWidth: 2.2, text: 'ArgoCD' }),
+      makeEl('rect', { x: 1226, y: 118, w: 186, h: 84, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Staging Env\nE2E + Load Test' }),
+
+      // Canary Rollout Row
+      makeEl('arrow', { x: 1319, y: 206, x2: 1319, y2: 288, stroke: '#4f46e5', strokeWidth: 2.2, text: 'Promote' }),
+      makeEl('frame', { x: 1020, y: 292, w: 460, h: 210, stroke: '#10b981', strokeStyle: 'dashed', text: 'Production Progressive Delivery (Argo Rollouts)' }),
+      makeEl('rect', { x: 1044, y: 336, w: 124, h: 68, fill: '#fef9c3', stroke: '#ca8a04', fontWeight: 'bold', text: 'Canary 10%\n5m Soak' }),
+      makeEl('arrow', { x: 1172, y: 370, x2: 1202, y2: 370, stroke: '#10b981', strokeWidth: 2 }),
+      makeEl('diamond', { x: 1204, y: 326, w: 108, h: 88, fill: '#fef3c7', stroke: '#d97706', text: 'SLO\nGreen?' }),
+      makeEl('arrow', { x: 1316, y: 370, x2: 1344, y2: 370, stroke: '#10b981', strokeWidth: 2 }),
+      makeEl('rect', { x: 1348, y: 336, w: 112, h: 68, fill: '#dcfce7', stroke: '#16a34a', fontWeight: 'bold', text: 'Prod 100%\nVerified' }),
+      makeEl('rect', { x: 1172, y: 432, w: 174, h: 52, fill: '#fee2e2', stroke: '#dc2626', text: 'Instant Auto-Rollback' }),
+      makeEl('arrow', { x: 1258, y: 416, x2: 1258, y2: 430, stroke: '#dc2626', strokeWidth: 2 }),
+
+      // DORA Metrics + YAML Pipeline Spec
+      makeEl('table', {
+        x: 40, y: 318, w: 620, h: 184, stroke: '#cbd5e1',
+        tableData: {
+          headerRow: true,
+          headerCol: true,
+          rows: [
+            ['DORA Metric', 'Current', 'Elite Target', 'Status'],
+            ['Deploy Frequency', '14 / week', 'On-demand', 'Elite'],
+            ['Lead Time for Changes', '38 min', '< 1 hour', 'Elite'],
+            ['Change Failure Rate', '2.1%', '< 5%', 'Healthy'],
+            ['Mean Time to Recover', '4 min', '< 15 min', 'Auto-Rollback'],
+          ],
+        },
+      }),
+      makeEl('code-block', {
+        x: 40, y: 534, w: 380, h: 158, fill: '#0f172a', codeLang: 'YAML',
+        text: 'steps:\n  - run: npm test -- --coverage\n  - uses: aquasecurity/trivy-action@0.24\n  - run: cosign sign $IMAGE_DIGEST\n  - run: argocd app sync prod-canary',
+      }),
+      makeEl('note-decision', {
+        x: 450, y: 534, w: 320, h: 146, fill: '#10b981',
+        text: 'DECISION: SIGNED ARTIFACTS\nEnforce Cosign admission policy in EKS so unsigned containers can never deploy to Prod.',
+      }),
+      makeStamp('checkmark', 1412, 274, 56, 10),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 14. ENTERPRISE AI / RAG PLATFORM ARCHITECTURE
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'ai-rag-platform') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Enterprise AI / RAG Platform — Ingestion, Hybrid Retrieval & Guardrails',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+      makeStamp('idea', 768, 0, 56, -8),
+
+      // Lane 1: Offline Ingestion Pipeline
+      makeEl('frame', { x: 40, y: 68, w: 1220, h: 210, stroke: '#0284c7', strokeStyle: 'dashed', text: '1. Offline Knowledge Ingestion & Indexing Pipeline' }),
+      makeEl('parallelogram', { x: 68, y: 126, w: 184, h: 80, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Enterprise Sources\nDrive · Confluence · DB' }),
+      makeEl('arrow', { x: 256, y: 166, x2: 316, y2: 166, stroke: '#334155', strokeWidth: 2 }),
+      makeEl('rect', { x: 320, y: 124, w: 204, h: 84, fill: '#fef3c7', stroke: '#d97706', fontWeight: 'bold', text: 'Parser & PII Redactor\nSemantic Chunking (512t)' }),
+      makeEl('arrow', { x: 528, y: 166, x2: 588, y2: 166, stroke: '#334155', strokeWidth: 2 }),
+      makeEl('hexagon', { x: 592, y: 122, w: 196, h: 88, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'Embedding Model\nDense + BM25 Sparse' }),
+      makeEl('arrow', { x: 792, y: 166, x2: 852, y2: 166, stroke: '#059669', strokeWidth: 2, text: 'Upsert' }),
+      makeEl('rect', { x: 856, y: 122, w: 214, h: 88, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'Vector + Hybrid Store\npgvector / Pinecone + ACLs' }),
+      makeEl('note-checklist', { x: 1094, y: 106, w: 148, h: 122, fill: '#fef9c3', text: 'ACL Sync\n[x] Org tenant ID\n[x] Doc permissions\n[x] Delta refresh' }),
+
+      // Lane 2: Online Retrieval & Inference
+      makeEl('frame', { x: 40, y: 316, w: 1220, h: 248, stroke: '#4f46e5', strokeStyle: 'dashed', text: '2. Real-Time Query, Retrieval, Guardrails & Grounded Generation' }),
+      makeEl('ellipse', { x: 64, y: 396, w: 150, h: 78, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'User Prompt\n+ Session Context' }),
+      makeEl('arrow', { x: 218, y: 435, x2: 274, y2: 435, stroke: '#4f46e5', strokeWidth: 2.2 }),
+      makeEl('diamond', { x: 278, y: 382, w: 144, h: 106, fill: '#fee2e2', stroke: '#dc2626', text: 'Input\nGuardrail?' }),
+      makeEl('arrow', { x: 426, y: 435, x2: 484, y2: 435, stroke: '#10b981', strokeWidth: 2.2, text: 'Safe' }),
+      makeEl('hexagon', { x: 488, y: 392, w: 196, h: 86, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Hybrid Retriever\nTop-20 -> Rerank Top-5' }),
+      makeEl('arrow', { x: 962, y: 214, x2: 586, y2: 388, stroke: '#059669', strokeWidth: 2.2, strokeStyle: 'dashed', connectorStyle: 'curved', text: 'ACL-Filtered Chunks' }),
+      makeEl('arrow', { x: 688, y: 435, x2: 746, y2: 435, stroke: '#4f46e5', strokeWidth: 2.2, text: 'Context' }),
+      makeEl('hexagon', { x: 750, y: 392, w: 204, h: 86, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'LLM Model Router\nGemini Pro / Flash Fallback' }),
+      makeEl('arrow', { x: 958, y: 435, x2: 1016, y2: 435, stroke: '#9333ea', strokeWidth: 2.2, text: 'Stream' }),
+      makeEl('rect', { x: 1020, y: 392, w: 216, h: 86, fill: '#dcfce7', stroke: '#16a34a', fontWeight: 'bold', text: 'Grounded Answer UI\nInline Citations + Feedback' }),
+
+      // Eval & Telemetry Strip Below
+      makeEl('table', {
+        x: 40, y: 598, w: 580, h: 174, stroke: '#cbd5e1',
+        tableData: {
+          headerRow: true,
+          headerCol: true,
+          rows: [
+            ['Eval Dimension', 'Target', 'Current', 'Gate'],
+            ['Faithfulness / Grounding', '>= 0.94', '0.96', 'CI Blocking'],
+            ['Context Recall@5', '>= 0.88', '0.91', 'Weekly'],
+            ['Time to First Token', '< 650 ms', '480 ms', 'SLO Alert'],
+          ],
+        },
+      }),
+      makeEl('code-block', {
+        x: 652, y: 598, w: 320, h: 174, fill: '#0f172a', codeLang: 'JSON',
+        text: '{\n  "traceId": "rag_881a",\n  "chunks": 5,\n  "rerankMs": 64,\n  "ttftMs": 480,\n  "grounded": true\n}',
+      }),
+      makeEl('note-decision', {
+        x: 1002, y: 598, w: 258, h: 174, fill: '#10b981',
+        text: 'DECISION: HYBRID SEARCH\nCombine dense vectors + BM25 keyword search to boost exact SKU & error-code recall by +24%.',
+      }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 15. C4 CONTAINER ARCHITECTURE MODEL
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'c4-container') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 680, h: 36,
+        text: 'C4 Model (Level 2) — Enterprise Banking System Container Diagram',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+
+      // Actors Row
+      makeEl('ellipse', { x: 180, y: 68, w: 200, h: 86, fill: '#1e3a8a', stroke: '#1e40af', textColor: '#ffffff', fontWeight: 'bold', text: '[Person] Customer\nManages accounts & transfers' }),
+      makeEl('ellipse', { x: 560, y: 68, w: 200, h: 86, fill: '#1e3a8a', stroke: '#1e40af', textColor: '#ffffff', fontWeight: 'bold', text: '[Person] Ops Analyst\nReviews flagged transactions' }),
+
+      // System Boundary Frame
+      makeEl('frame', { x: 40, y: 210, w: 940, h: 430, stroke: '#4f46e5', strokeStyle: 'dashed', text: 'Internet Banking Platform [Software System]' }),
+      makeEl('rect', { x: 76, y: 258, w: 220, h: 96, fill: '#dbeafe', stroke: '#2563eb', fontWeight: 'bold', text: 'Web SPA [React / TS]\nServes customer UI via CDN' }),
+      makeEl('rect', { x: 356, y: 258, w: 220, h: 96, fill: '#dbeafe', stroke: '#2563eb', fontWeight: 'bold', text: 'Mobile App [iOS / Android]\nNative biometric banking' }),
+      makeEl('rect', { x: 640, y: 258, w: 296, h: 96, fill: '#e0e7ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Ops Portal [Next.js]\nInternal fraud review console' }),
+      makeEl('rect', { x: 220, y: 424, w: 260, h: 100, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Core API [Go / gRPC]\nBusiness logic, auth & ledger' }),
+      makeEl('rect', { x: 556, y: 424, w: 220, h: 100, fill: '#f1f5f9', stroke: '#475569', fontWeight: 'bold', text: 'Primary DB [PostgreSQL]\nAccounts, users & ledger rows' }),
+      makeEl('parallelogram', { x: 806, y: 436, w: 150, h: 76, fill: '#fef9c3', stroke: '#ca8a04', text: 'Event Bus\n[Kafka]' }),
+
+      // External Systems
+      makeEl('rect', { x: 1044, y: 258, w: 240, h: 96, fill: '#f1f5f9', stroke: '#64748b', text: '[External] Core Mainframe\nLegacy settlement ledger' }),
+      makeEl('rect', { x: 1044, y: 424, w: 240, h: 96, fill: '#f1f5f9', stroke: '#64748b', text: '[External] SendGrid / Twilio\nTransactional alerts & OTP' }),
+
+      // C4 Protocol Arrows
+      makeEl('arrow', { x: 240, y: 158, x2: 186, y2: 254, stroke: '#1e40af', strokeWidth: 2, text: 'HTTPS' }),
+      makeEl('arrow', { x: 320, y: 158, x2: 450, y2: 254, stroke: '#1e40af', strokeWidth: 2, text: 'Mobile' }),
+      makeEl('arrow', { x: 660, y: 158, x2: 760, y2: 254, stroke: '#1e40af', strokeWidth: 2, text: 'SSO / VPN' }),
+      makeEl('arrow', { x: 186, y: 358, x2: 310, y2: 420, stroke: '#4f46e5', strokeWidth: 2, text: 'JSON/HTTPS' }),
+      makeEl('arrow', { x: 466, y: 358, x2: 380, y2: 420, stroke: '#4f46e5', strokeWidth: 2, text: 'JSON/HTTPS' }),
+      makeEl('arrow', { x: 788, y: 358, x2: 484, y2: 446, stroke: '#4f46e5', strokeWidth: 2, connectorStyle: 'curved', text: 'gRPC' }),
+      makeEl('arrow', { x: 484, y: 474, x2: 552, y2: 474, stroke: '#475569', strokeWidth: 2, text: 'SQL/TLS' }),
+      makeEl('arrow', { x: 484, y: 498, x2: 804, y2: 498, stroke: '#ca8a04', strokeWidth: 2, strokeStyle: 'dashed', connectorStyle: 'curved', text: 'Publish' }),
+      makeEl('arrow', { x: 960, y: 474, x2: 1040, y2: 474, stroke: '#64748b', strokeWidth: 2, text: 'REST API' }),
+      makeEl('arrow', { x: 940, y: 306, x2: 1040, y2: 306, stroke: '#64748b', strokeWidth: 2, text: 'ISO 20022' }),
+
+      // C4 Legend
+      makeEl('note-card', {
+        x: 1044, y: 68, w: 240, h: 146, fill: '#fffdf7',
+        text: 'C4 Diagram Key\n• Dark Blue: Human Actors\n• Blue/Indigo: Owned Containers\n• Gray: External Systems\n• Dashed Box: System Boundary',
+      }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 16. MODERN DATA LAKEHOUSE (MEDALLION ARCHITECTURE)
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'data-lakehouse') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Modern Data Lakehouse — Medallion (Bronze / Silver / Gold) & ML',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+
+      makeEl('swimlane', {
+        x: 40, y: 66, w: 1200, h: 480, swimlaneOrientation: 'vertical',
+        text: '1. Ingestion\n2. Bronze (Raw)\n3. Silver (Curated)\n4. Gold & BI', stroke: '#94a3b8',
+      }),
+
+      // Col 1: Sources & Ingestion
+      makeEl('rect', { x: 64, y: 126, w: 236, h: 78, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'App Postgres CDC\nDebezium Stream' }),
+      makeEl('rect', { x: 64, y: 236, w: 236, h: 78, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Clickstream Events\nKafka / Kinesis' }),
+      makeEl('rect', { x: 64, y: 346, w: 236, h: 78, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'SaaS Connectors\nFivetran (Stripe, CRM)' }),
+
+      // Col 2: Bronze Raw
+      makeEl('parallelogram', { x: 364, y: 168, w: 236, h: 96, fill: '#fed7aa', stroke: '#c2410c', fontWeight: 'bold', text: 'Bronze Delta Lake\nAppend-Only Raw Parquet' }),
+      makeEl('rect', { x: 364, y: 312, w: 236, h: 86, fill: '#fef9c3', stroke: '#ca8a04', text: 'Schema Registry\nQuarantine Bad Rows' }),
+
+      // Col 3: Silver Curated
+      makeEl('hexagon', { x: 664, y: 164, w: 236, h: 100, fill: '#e2e8f0', stroke: '#475569', fontWeight: 'bold', text: 'dbt + Apache Spark\nDedup · PII Mask · Join' }),
+      makeEl('rect', { x: 664, y: 312, w: 236, h: 86, fill: '#f1f5f9', stroke: '#475569', text: 'Data Quality Tests\nGreat Expectations' }),
+
+      // Col 4: Gold & Consumption
+      makeEl('rect', { x: 964, y: 126, w: 244, h: 78, fill: '#fef08a', stroke: '#b45309', fontWeight: 'bold', text: 'Gold Star Schema\nSnowflake / BigQuery' }),
+      makeEl('rect', { x: 964, y: 236, w: 244, h: 78, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'Executive BI\nLooker / Power BI' }),
+      makeEl('rect', { x: 964, y: 346, w: 244, h: 78, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'ML Feature Store\nChurn & Fraud Models' }),
+
+      // Flow Connectors
+      makeEl('arrow', { x: 304, y: 165, x2: 360, y2: 205, stroke: '#c2410c', strokeWidth: 2 }),
+      makeEl('arrow', { x: 304, y: 275, x2: 360, y2: 230, stroke: '#c2410c', strokeWidth: 2 }),
+      makeEl('arrow', { x: 304, y: 385, x2: 360, y2: 355, stroke: '#ca8a04', strokeWidth: 2 }),
+      makeEl('arrow', { x: 604, y: 216, x2: 660, y2: 216, stroke: '#475569', strokeWidth: 2.2, text: 'Airflow' }),
+      makeEl('arrow', { x: 904, y: 214, x2: 960, y2: 165, stroke: '#b45309', strokeWidth: 2.2 }),
+      makeEl('arrow', { x: 904, y: 214, x2: 960, y2: 275, stroke: '#059669', strokeWidth: 2.2 }),
+      makeEl('arrow', { x: 904, y: 214, x2: 960, y2: 385, stroke: '#9333ea', strokeWidth: 2.2 }),
+
+      // Governance & dbt Snippet
+      makeEl('code-block', {
+        x: 40, y: 576, w: 360, h: 158, fill: '#0f172a', codeLang: 'SQL',
+        text: "-- models/gold/fct_daily_mrr.sql\nSELECT org_id, SUM(amount_cents)/100 AS mrr\nFROM {{ ref('slv_subscriptions') }}\nWHERE status = 'active' GROUP BY 1;",
+      }),
+      makeEl('table', {
+        x: 432, y: 576, w: 500, h: 158, stroke: '#cbd5e1',
+        tableData: {
+          headerRow: true,
+          headerCol: true,
+          rows: [
+            ['Layer', 'Freshness SLA', 'Retention', 'Format'],
+            ['Bronze', '< 5 min', '7 years', 'Delta / Iceberg'],
+            ['Silver', '15 min', '3 years', 'Cleaned Parquet'],
+            ['Gold', '1 hour', '2 years', 'Aggregated Tables'],
+          ],
+        },
+      }),
+      makeEl('note-decision', {
+        x: 964, y: 576, w: 276, h: 158, fill: '#10b981',
+        text: 'DECISION: OPEN TABLE FORMAT\nStandardize on Apache Iceberg so Spark, Trino & BigQuery share one zero-copy storage layer.',
+      }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 17. ZERO-TRUST ENTERPRISE SECURITY BLUEPRINT
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'zero-trust-security') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Zero-Trust Security Architecture — Identity, ZTNA, mTLS & SIEM SOC',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+      makeStamp('lock', 768, 2, 56, -8),
+
+      // Untrusted Edge
+      makeEl('frame', { x: 40, y: 74, w: 260, h: 420, stroke: '#dc2626', strokeStyle: 'dashed', text: 'Untrusted Perimeter' }),
+      makeEl('ellipse', { x: 74, y: 126, w: 192, h: 78, fill: '#fee2e2', stroke: '#dc2626', fontWeight: 'bold', text: 'Remote Workforce\nFIDO2 Hardware Key' }),
+      makeEl('rect', { x: 74, y: 244, w: 192, h: 78, fill: '#fef3c7', stroke: '#d97706', fontWeight: 'bold', text: 'Managed Device\nMDM + EDR Agent' }),
+      makeEl('rect', { x: 74, y: 362, w: 192, h: 78, fill: '#f1f5f9', stroke: '#64748b', text: 'B2B API Partner\nShort-Lived mTLS Cert' }),
+
+      // Policy Decision & Enforcement Point
+      makeEl('frame', { x: 368, y: 74, w: 340, h: 420, stroke: '#4f46e5', strokeStyle: 'dashed', text: 'Policy Engine & ZTNA Edge' }),
+      makeEl('diamond', { x: 454, y: 124, w: 168, h: 108, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Identity +\nDevice Trust?' }),
+      makeEl('hexagon', { x: 428, y: 278, w: 220, h: 86, fill: '#dcfce7', stroke: '#059669', fontWeight: 'bold', text: 'ZTNA Identity Proxy\nPer-Request AuthZ' }),
+      makeEl('rect', { x: 428, y: 396, w: 220, h: 66, fill: '#fee2e2', stroke: '#dc2626', text: 'Deny & Step-Up MFA\nLog Anomaly Event' }),
+
+      // Micro-Segmented Protected Resources
+      makeEl('frame', { x: 776, y: 74, w: 480, h: 420, stroke: '#059669', strokeStyle: 'dashed', text: 'Micro-Segmented Internal Zones (mTLS Only)' }),
+      makeEl('rect', { x: 806, y: 126, w: 200, h: 84, fill: '#e0f2fe', stroke: '#0284c7', fontWeight: 'bold', text: 'Internal SaaS Apps\nJust-in-Time RBAC' }),
+      makeEl('rect', { x: 1030, y: 126, w: 200, h: 84, fill: '#eef2ff', stroke: '#4f46e5', fontWeight: 'bold', text: 'Prod K8s Mesh\nSPIFFE / Istio mTLS' }),
+      makeEl('rect', { x: 806, y: 252, w: 200, h: 84, fill: '#fef9c3', stroke: '#ca8a04', fontWeight: 'bold', text: 'HashiCorp Vault\nDynamic DB Secrets' }),
+      makeEl('rect', { x: 1030, y: 252, w: 200, h: 84, fill: '#f3e8ff', stroke: '#9333ea', fontWeight: 'bold', text: 'SIEM & SOC Engine\nReal-Time Detection' }),
+      makeEl('wf-alert', { x: 806, y: 374, w: 424, h: 84, text: 'info: Never Trust, Always Verify\nEvery service-to-service call requires mutual TLS and a 15-minute scoped token.' }),
+
+      // Arrows
+      makeEl('arrow', { x: 270, y: 165, x2: 450, y2: 178, stroke: '#4f46e5', strokeWidth: 2.2 }),
+      makeEl('arrow', { x: 270, y: 283, x2: 450, y2: 196, stroke: '#d97706', strokeWidth: 2 }),
+      makeEl('arrow', { x: 538, y: 236, x2: 538, y2: 274, stroke: '#059669', strokeWidth: 2.2, text: 'Allow' }),
+      makeEl('arrow', { x: 652, y: 321, x2: 802, y2: 174, stroke: '#0284c7', strokeWidth: 2.2, connectorStyle: 'curved' }),
+      makeEl('arrow', { x: 652, y: 321, x2: 802, y2: 294, stroke: '#ca8a04', strokeWidth: 2.2 }),
+      makeEl('arrow', { x: 652, y: 428, x2: 1026, y2: 310, stroke: '#9333ea', strokeWidth: 2, strokeStyle: 'dashed', connectorStyle: 'curved', text: 'Audit Stream' }),
+
+      // Checklist & Policy
+      makeEl('note-checklist', {
+        x: 40, y: 526, w: 340, h: 166, fill: '#fef9c3',
+        text: 'Zero-Trust Controls (NIST 800-207)\n[x] Phishing-resistant WebAuthn MFA\n[x] Device posture required for Prod\n[x] Short-lived JIT SSH / DB creds\n[ ] Automated SIEM containment playbook',
+      }),
+      makeEl('code-block', {
+        x: 410, y: 526, w: 380, h: 166, fill: '#0f172a', codeLang: 'JSON',
+        text: '{\n  "policy": "prod-db-access",\n  "requireMfa": "fido2",\n  "deviceManaged": true,\n  "maxSessionTtl": "15m"\n}',
+      }),
+    ];
+  }
+
+  // ──────────────────────────────────────────────────────────────────────────
+  // 18. ENTERPRISE ERD & MULTI-TENANT SAAS SCHEMA
+  // ──────────────────────────────────────────────────────────────────────────
+  if (name === 'erd-database') {
+    return [
+      makeEl('text', {
+        x: 40, y: 8, w: 720, h: 36,
+        text: 'Enterprise SaaS ERD — Multi-Tenant Orgs, RBAC, Billing & Audit Schema',
+        stroke: '#334155', fontSize: 22, fontWeight: 'bold',
+      }),
+
+      // Table 1: organizations
+      makeEl('table', {
+        x: 40, y: 74, w: 310, h: 190, stroke: '#4f46e5',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['organizations', 'Type', 'Key'],
+            ['id', 'uuid', 'PK'],
+            ['slug', 'text', 'UQ'],
+            ['plan_tier', 'enum', 'IDX'],
+            ['created_at', 'timestamptz', ''],
+          ],
+        },
+      }),
+      // Table 2: memberships
+      makeEl('table', {
+        x: 430, y: 74, w: 310, h: 190, stroke: '#0284c7',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['memberships', 'Type', 'Key'],
+            ['id', 'uuid', 'PK'],
+            ['org_id', 'uuid', 'FK'],
+            ['user_id', 'uuid', 'FK'],
+            ['role', 'text', 'IDX'],
+          ],
+        },
+      }),
+      // Table 3: users
+      makeEl('table', {
+        x: 820, y: 74, w: 310, h: 190, stroke: '#059669',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['users', 'Type', 'Key'],
+            ['id', 'uuid', 'PK'],
+            ['email', 'citext', 'UQ'],
+            ['sso_sub', 'text', 'IDX'],
+            ['mfa_enabled', 'boolean', ''],
+          ],
+        },
+      }),
+      // Table 4: subscriptions
+      makeEl('table', {
+        x: 40, y: 344, w: 310, h: 190, stroke: '#d97706',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['subscriptions', 'Type', 'Key'],
+            ['id', 'uuid', 'PK'],
+            ['org_id', 'uuid', 'FK'],
+            ['stripe_sub_id', 'text', 'UQ'],
+            ['status', 'enum', 'IDX'],
+          ],
+        },
+      }),
+      // Table 5: invoices
+      makeEl('table', {
+        x: 430, y: 344, w: 310, h: 190, stroke: '#9333ea',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['invoices', 'Type', 'Key'],
+            ['id', 'uuid', 'PK'],
+            ['sub_id', 'uuid', 'FK'],
+            ['amount_cents', 'bigint', ''],
+            ['paid_at', 'timestamptz', 'IDX'],
+          ],
+        },
+      }),
+      // Table 6: audit_events
+      makeEl('table', {
+        x: 820, y: 344, w: 310, h: 190, stroke: '#475569',
+        tableData: {
+          headerRow: true,
+          rows: [
+            ['audit_events', 'Type', 'Key'],
+            ['id', 'bigint', 'PK'],
+            ['org_id', 'uuid', 'FK'],
+            ['actor_id', 'uuid', 'FK'],
+            ['action_json', 'jsonb', 'GIN'],
+          ],
+        },
+      }),
+
+      // Cardinality Connectors
+      makeEl('arrow', { x: 354, y: 168, x2: 426, y2: 168, stroke: '#4f46e5', strokeWidth: 2.2, text: '1 : N' }),
+      makeEl('arrow', { x: 816, y: 168, x2: 744, y2: 168, stroke: '#059669', strokeWidth: 2.2, text: '1 : N' }),
+      makeEl('arrow', { x: 195, y: 268, x2: 195, y2: 340, stroke: '#d97706', strokeWidth: 2.2, text: '1 : 1' }),
+      makeEl('arrow', { x: 354, y: 438, x2: 426, y2: 438, stroke: '#9333ea', strokeWidth: 2.2, text: '1 : N' }),
+      makeEl('arrow', { x: 975, y: 268, x2: 975, y2: 340, stroke: '#475569', strokeWidth: 2.2, strokeStyle: 'dashed', text: '1 : N' }),
+
+      // Indexing & Migration Notes
+      makeEl('code-block', {
+        x: 40, y: 572, w: 460, h: 150, fill: '#0f172a', codeLang: 'SQL',
+        text: 'CREATE INDEX CONCURRENTLY idx_audit_org_time\n  ON audit_events (org_id, created_at DESC);\nALTER TABLE memberships ENABLE ROW LEVEL SECURITY;',
+      }),
+      makeEl('note-decision', {
+        x: 534, y: 572, w: 340, h: 150, fill: '#10b981',
+        text: "DECISION: ROW-LEVEL SECURITY\nEnforce tenant isolation via Postgres RLS policies keyed on current_setting('app.org_id').",
+      }),
+      makeEl('pin', { x: 1118, y: 334, w: 30, h: 30, pinNumber: 1, fill: '#475569', text: 'Partition audit_events monthly by created_at' }),
     ];
   }
 

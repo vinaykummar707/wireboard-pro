@@ -1,4 +1,4 @@
-import type { Bounds, Point, WireframeTheme } from '../types/canvas';
+import type { Bounds, Point, RenderMode, WireframeTheme } from '../types/canvas';
 import type { DrawingContext } from './renderer';
 
 const TAU = 2 * Math.PI;
@@ -55,8 +55,9 @@ export class SvgDrawingContext implements DrawingContext {
 
   readonly renderOptions: NonNullable<DrawingContext['renderOptions']>;
 
-  constructor(private metrics: CanvasRenderingContext2D, sketchMode: boolean, wireframeTheme: WireframeTheme = 'indigo') {
-    this.renderOptions = { sketchMode, fastRender: false, wireframeTheme };
+  constructor(private metrics: CanvasRenderingContext2D, sketchMode: boolean, wireframeTheme: WireframeTheme = 'indigo', renderMode?: RenderMode) {
+    const resolvedMode: RenderMode = renderMode ?? (sketchMode ? 'sketch' : 'clean');
+    this.renderOptions = { sketchMode: resolvedMode === 'sketch', renderMode: resolvedMode, fastRender: false, wireframeTheme };
   }
 
   get fillStyle(): string { return this.state.fillStyle; }

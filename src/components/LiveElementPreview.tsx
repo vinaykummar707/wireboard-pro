@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react';
-import type { CanvasElement, WireframeTheme } from '../types/canvas';
+import type { CanvasElement, RenderMode, WireframeTheme } from '../types/canvas';
 import { getBounds } from '../utils/geometry';
 import { drawElement, type DrawingContext } from '../utils/renderer';
+import { RENDER_MODE_BY_ID, resolveRenderSurface } from '../utils/renderModeContext';
 import type { drawMidFiWireframe as DrawMidFiFn } from '../utils/renderMidFiWireframe';
 
 let cachedDrawMidFi: typeof DrawMidFiFn | undefined;
@@ -63,6 +64,7 @@ interface LiveElementPreviewProps {
   isDark: boolean;
   wireframeTheme: WireframeTheme;
   sketchMode?: boolean;
+  renderMode?: RenderMode;
   fontFamily?: string;
   padding?: number;
   maxScale?: number;
@@ -130,6 +132,7 @@ export const LiveElementPreview = memo(function LiveElementPreview({
   isDark,
   wireframeTheme,
   sketchMode = false,
+  renderMode,
   fontFamily,
   padding = 12,
   maxScale = 1.05,
@@ -201,9 +204,13 @@ export const LiveElementPreview = memo(function LiveElementPreview({
       if (!unmounted) setImgTick((t) => t + 1);
     };
 
+    const effectiveMode: RenderMode = renderMode ?? (sketchMode ? 'sketch' : 'clean');
+    const surface = resolveRenderSurface(effectiveMode, undefined, isDark ? 'dark' : 'light');
+
     const ctx = rawCtx as unknown as DrawingContext & CanvasRenderingContext2D;
     ctx.renderOptions = {
-      sketchMode,
+      sketchMode: effectiveMode === 'sketch',
+      renderMode: effectiveMode,
       fastRender: false,
       wireframeTheme,
     };
@@ -213,6 +220,10 @@ export const LiveElementPreview = memo(function LiveElementPreview({
 
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, size.w, size.h);
+    if (RENDER_MODE_BY_ID[effectiveMode]?.forcedBg) {
+      ctx.fillStyle = surface.background;
+      ctx.fillRect(0, 0, size.w, size.h);
+    }
 
     const bounds = computeContentBounds(elements);
     const availW = Math.max(16, size.w - padding * 2);
@@ -234,16 +245,15 @@ export const LiveElementPreview = memo(function LiveElementPreview({
       },
     };
 
-    const themeMode = isDark ? 'dark' : 'light';
     for (const el of elements) {
-      drawElement(ctx, el, null, themeMode, fontFamily, undefined, prepared);
+      drawElement(ctx, el, null, surface.effectiveTheme, fontFamily, undefined, prepared);
     }
 
     ctx.restore();
     return () => {
       unmounted = true;
     };
-  }, [elements, isDark, wireframeTheme, sketchMode, fontFamily, padding, maxScale, isVisible, size.w, size.h, imgTick]);
+  }, [elements, isDark, wireframeTheme, sketchMode, renderMode, fontFamily, padding, maxScale, isVisible, size.w, size.h, imgTick]);
 
   return (
     <div

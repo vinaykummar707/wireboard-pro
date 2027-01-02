@@ -1,4 +1,4 @@
-import type { CanvasElement, ThemeMode, WireframeTheme } from '../types/canvas';
+import type { CanvasElement, RenderMode, ThemeMode, WireframeTheme } from '../types/canvas';
 import { isEmbeddedImage, isSafeImageUrl } from '../store/boardStorage';
 import { getBounds } from './geometry';
 import { drawElement, roundRectPath } from './renderer';
@@ -11,16 +11,18 @@ export interface PageExportOptions {
   font?: string;
   background?: string;
   sketchMode?: boolean;
+  renderMode?: RenderMode;
   wireframeTheme?: WireframeTheme;
 }
 
 export function measureExportScene(
   elements: CanvasElement[],
-  { theme = 'light', font, sketchMode = false, wireframeTheme = 'indigo' }: PageExportOptions,
+  { theme = 'light', font, sketchMode = false, renderMode, wireframeTheme = 'indigo' }: PageExportOptions,
 ) {
   const metrics = document.createElement('canvas').getContext('2d');
   if (!metrics) throw new Error('Canvas is unavailable.');
-  const context = Object.assign(new SvgDrawingContext(metrics, sketchMode, wireframeTheme), { drawMidFi: drawMidFiWireframe });
+  const effectiveMode: RenderMode = renderMode ?? (sketchMode ? 'sketch' : 'clean');
+  const context = Object.assign(new SvgDrawingContext(metrics, effectiveMode === 'sketch', wireframeTheme, effectiveMode), { drawMidFi: drawMidFiWireframe });
   const byId = new Map(elements.map((el) => [el.id, el]));
   const visible = elements.filter((el) => !el.containerOnly && !isEffectivelyHidden(el, byId));
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;

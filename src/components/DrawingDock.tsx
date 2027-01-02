@@ -1,6 +1,7 @@
 import {
   IconArrowUpRight,
   IconArrowWaveRightUp,
+  IconCheck,
   IconCircle,
   IconDiamond,
   IconEraser,
@@ -25,7 +26,8 @@ import {
   IconTypography,
   IconUpload,
 } from '@tabler/icons-react';
-import React, { memo, useMemo, useState, type Ref } from 'react';
+import React, { memo, useEffect, useMemo, useRef, useState, type Ref } from 'react';
+import { Dialog, Popover } from 'react-aria-components';
 import { useBoardStore } from '../store/useBoardStore';
 import type { StarterFlow } from '../data/templates';
 import { NOTE_PRESETS, STAMP_PRESETS, STICKY_VARIANTS } from '../data/notes';
@@ -38,38 +40,210 @@ interface ToolDef {
   id: ToolType;
   icon: React.ReactNode;
   label: string;
+  shortLabel?: string;
   keyHint?: string;
   dividerAfter?: boolean;
 }
 
-const TOOLS: ToolDef[] = [
+type DockEntry =
+  | { kind: 'single'; tool: ToolDef }
+  | { kind: 'group'; id: string; groupLabel: string; tools: ToolDef[]; dividerAfter?: boolean };
+
+const DOCK_ENTRIES: DockEntry[] = [
   // Navigation & Selection
-  { id: 'select', icon: <IconPointer size={20} stroke={2} aria-hidden="true" />, label: 'Select (1)', keyHint: '1' },
-  { id: 'hand', icon: <IconHandStop size={20} stroke={2} aria-hidden="true" />, label: 'Pan (2)', keyHint: '2', dividerAfter: true },
+  { kind: 'single', tool: { id: 'select', icon: <IconPointer size={20} stroke={2} aria-hidden="true" />, label: 'Select (1)', keyHint: '1' } },
+  { kind: 'single', tool: { id: 'hand', icon: <IconHandStop size={20} stroke={2} aria-hidden="true" />, label: 'Pan (2)', keyHint: '2', dividerAfter: true } },
   // Freehand & Erase
-  { id: 'pen', icon: <IconPencil size={20} stroke={2} aria-hidden="true" />, label: 'Pen (3)', keyHint: '3' },
-  { id: 'pen-arrow', icon: <IconArrowWaveRightUp size={20} stroke={2} aria-hidden="true" />, label: 'Freehand Pen Arrow (Shift+P)', keyHint: '⇧P' },
-  { id: 'highlighter', icon: <IconHighlight size={20} stroke={2} aria-hidden="true" />, label: 'Highlighter (M)', keyHint: 'M' },
-  { id: 'eraser', icon: <IconEraser size={20} stroke={2} aria-hidden="true" />, label: 'Eraser (E)', keyHint: 'E', dividerAfter: true },
-  // Shapes
-  { id: 'rect', icon: <IconSquare size={20} stroke={2} aria-hidden="true" />, label: 'Rectangle (4)', keyHint: '4' },
-  { id: 'ellipse', icon: <IconCircle size={20} stroke={2} aria-hidden="true" />, label: 'Ellipse (5)', keyHint: '5' },
-  { id: 'diamond', icon: <IconDiamond size={20} stroke={2} aria-hidden="true" />, label: 'Diamond (6)', keyHint: '6' },
-  { id: 'triangle', icon: <IconTriangle size={20} stroke={2} aria-hidden="true" />, label: 'Triangle (Y)', keyHint: 'Y' },
-  { id: 'callout', icon: <IconMessage size={20} stroke={2} aria-hidden="true" />, label: 'Callout (C)', keyHint: 'C', dividerAfter: true },
-  // Connectors & Annotations
-  { id: 'line', icon: <IconSlash size={20} stroke={2} aria-hidden="true" />, label: 'Line (L)', keyHint: 'L' },
-  { id: 'arrow', icon: <IconArrowUpRight size={20} stroke={2} aria-hidden="true" />, label: 'Arrow (7)', keyHint: '7' },
-  { id: 'text', icon: <IconTypography size={20} stroke={2} aria-hidden="true" />, label: 'Text (8)', keyHint: '8' },
-  { id: 'sticky', icon: <IconNote size={20} stroke={2} aria-hidden="true" />, label: 'Sticky Notes & Cards (9)', keyHint: '9' },
-  { id: 'pin', icon: <IconMapPin size={20} stroke={2} aria-hidden="true" />, label: 'Annotation Pin (N)', keyHint: 'N', dividerAfter: true },
-  // Containers, Tables, Media & Presentation
-  { id: 'frame', icon: <IconFrame size={20} stroke={2} aria-hidden="true" />, label: 'Frame / Screen (F)', keyHint: 'F' },
-  { id: 'swimlane', icon: <IconLayoutList size={20} stroke={2} aria-hidden="true" />, label: 'Swimlane / Section Backdrop (S)', keyHint: 'S' },
-  { id: 'table', icon: <IconTable size={20} stroke={2} aria-hidden="true" />, label: 'Interactive Table / Matrix (G)', keyHint: 'G' },
-  { id: 'image', icon: <IconPhoto size={20} stroke={2} aria-hidden="true" />, label: 'Media: Images & Embeds (I)', keyHint: 'I' },
-  { id: 'laser', icon: <IconSparkles size={20} stroke={2} aria-hidden="true" />, label: 'Laser Pointer (K)', keyHint: 'K', dividerAfter: true },
+  {
+    kind: 'group',
+    id: 'ink',
+    groupLabel: 'Freehand drawing tools',
+    tools: [
+      { id: 'pen', icon: <IconPencil size={20} stroke={2} aria-hidden="true" />, label: 'Pen (3)', shortLabel: 'Pen', keyHint: '3' },
+      { id: 'pen-arrow', icon: <IconArrowWaveRightUp size={20} stroke={2} aria-hidden="true" />, label: 'Freehand Pen Arrow (Shift+P)', shortLabel: 'Pen Arrow', keyHint: '⇧P' },
+      { id: 'highlighter', icon: <IconHighlight size={20} stroke={2} aria-hidden="true" />, label: 'Highlighter (M)', shortLabel: 'Highlighter', keyHint: 'M' },
+    ],
+  },
+  { kind: 'single', tool: { id: 'eraser', icon: <IconEraser size={20} stroke={2} aria-hidden="true" />, label: 'Eraser (E)', keyHint: 'E', dividerAfter: true } },
+  // Shapes & Connectors
+  {
+    kind: 'group',
+    id: 'shapes',
+    groupLabel: 'Shape tools',
+    tools: [
+      { id: 'rect', icon: <IconSquare size={20} stroke={2} aria-hidden="true" />, label: 'Rectangle (4)', shortLabel: 'Rectangle', keyHint: '4' },
+      { id: 'ellipse', icon: <IconCircle size={20} stroke={2} aria-hidden="true" />, label: 'Ellipse (5)', shortLabel: 'Ellipse', keyHint: '5' },
+      { id: 'diamond', icon: <IconDiamond size={20} stroke={2} aria-hidden="true" />, label: 'Diamond (6)', shortLabel: 'Diamond', keyHint: '6' },
+      { id: 'triangle', icon: <IconTriangle size={20} stroke={2} aria-hidden="true" />, label: 'Triangle (Y)', shortLabel: 'Triangle', keyHint: 'Y' },
+      { id: 'callout', icon: <IconMessage size={20} stroke={2} aria-hidden="true" />, label: 'Callout (C)', shortLabel: 'Callout', keyHint: 'C' },
+    ],
+  },
+  {
+    kind: 'group',
+    id: 'connectors',
+    groupLabel: 'Connector tools',
+    dividerAfter: true,
+    tools: [
+      { id: 'arrow', icon: <IconArrowUpRight size={20} stroke={2} aria-hidden="true" />, label: 'Arrow (7)', shortLabel: 'Arrow', keyHint: '7' },
+      { id: 'line', icon: <IconSlash size={20} stroke={2} aria-hidden="true" />, label: 'Line (L)', shortLabel: 'Line', keyHint: 'L' },
+    ],
+  },
+  // Text, Notes & Stickers
+  { kind: 'single', tool: { id: 'text', icon: <IconTypography size={20} stroke={2} aria-hidden="true" />, label: 'Text (8)', keyHint: '8' } },
+  { kind: 'single', tool: { id: 'sticky', icon: <IconNote size={20} stroke={2} aria-hidden="true" />, label: 'Sticky Notes & Cards (9)', keyHint: '9' } },
+  // Containers, Annotations, Media & Presentation
+  {
+    kind: 'group',
+    id: 'containers',
+    groupLabel: 'Frames, tables, and pins',
+    tools: [
+      { id: 'frame', icon: <IconFrame size={20} stroke={2} aria-hidden="true" />, label: 'Frame / Screen (F)', shortLabel: 'Frame / Screen', keyHint: 'F' },
+      { id: 'swimlane', icon: <IconLayoutList size={20} stroke={2} aria-hidden="true" />, label: 'Swimlane / Section Backdrop (S)', shortLabel: 'Swimlane', keyHint: 'S' },
+      { id: 'table', icon: <IconTable size={20} stroke={2} aria-hidden="true" />, label: 'Interactive Table / Matrix (G)', shortLabel: 'Table / Matrix', keyHint: 'G' },
+      { id: 'pin', icon: <IconMapPin size={20} stroke={2} aria-hidden="true" />, label: 'Annotation Pin (N)', shortLabel: 'Annotation Pin', keyHint: 'N' },
+    ],
+  },
+  { kind: 'single', tool: { id: 'image', icon: <IconPhoto size={20} stroke={2} aria-hidden="true" />, label: 'Media: Images & Embeds (I)', keyHint: 'I' } },
+  { kind: 'single', tool: { id: 'laser', icon: <IconSparkles size={20} stroke={2} aria-hidden="true" />, label: 'Laser Pointer (K)', keyHint: 'K', dividerAfter: true } },
 ];
+
+interface ToolGroupButtonProps {
+  groupLabel: string;
+  tools: ToolDef[];
+  currentTool: ToolType;
+  setTool: (tool: ToolType) => void;
+  isDark: boolean;
+  activePill: string;
+  hoverItem: string;
+}
+
+function ToolGroupButton({
+  groupLabel,
+  tools,
+  currentTool,
+  setTool,
+  isDark,
+  activePill,
+  hoverItem,
+}: ToolGroupButtonProps) {
+  const [lastId, setLastId] = useState<ToolType>(tools[0].id);
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const activeInGroup = tools.find((t) => t.id === currentTool);
+  const isGroupActive = Boolean(activeInGroup);
+
+  useEffect(() => {
+    if (activeInGroup && activeInGroup.id !== lastId) {
+      setLastId(activeInGroup.id);
+    }
+  }, [activeInGroup, lastId]);
+
+  const displayTool = activeInGroup ?? tools.find((t) => t.id === lastId) ?? tools[0];
+
+  return (
+    <div
+      className="relative inline-flex"
+      onContextMenu={(e) => {
+        e.preventDefault();
+        setOpen((v) => !v);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === 'ArrowDown' && !open) {
+          e.preventDefault();
+          setOpen(true);
+        }
+      }}
+    >
+      <AriaToggle
+        buttonRef={triggerRef}
+        isSelected={isGroupActive}
+        onPress={() => {
+          if (isGroupActive) {
+            setOpen((v) => !v);
+          } else {
+            setTool(displayTool.id);
+          }
+        }}
+        title={displayTool.label}
+        aria-label={displayTool.label}
+        className={`relative h-10 w-10 shrink-0 rounded-xl ${isGroupActive ? activePill : hoverItem}`}
+      >
+        {displayTool.icon}
+        {displayTool.keyHint && (
+          <span className={`pointer-events-none absolute right-1 bottom-1 text-[8px] font-bold leading-none ${isGroupActive ? 'text-white' : isDark ? 'text-slate-300/80' : 'text-slate-500/80'}`}>
+            {displayTool.keyHint}
+          </span>
+        )}
+        <span
+          aria-hidden="true"
+          className={`pointer-events-none absolute top-1.5 right-1.5 h-0 w-0 border-t-[4px] border-l-[4px] border-l-transparent ${
+            isGroupActive ? 'border-t-white/85' : isDark ? 'border-t-slate-400/75' : 'border-t-slate-500/65'
+          }`}
+        />
+      </AriaToggle>
+
+      <Popover
+        triggerRef={triggerRef}
+        isOpen={open}
+        onOpenChange={setOpen}
+        isNonModal
+        placement="bottom"
+        offset={10}
+        containerPadding={12}
+        className={`z-50 min-w-[186px] select-none rounded-2xl border p-1.5 shadow-xl outline-none ${
+          isDark
+            ? 'border-[#34343f] bg-[#232329] text-[#e3e3ea]'
+            : 'border-[#e6e6ef] bg-white text-[#1b1b1f]'
+        }`}
+      >
+        <Dialog aria-label={groupLabel} className="outline-none">
+          <div className="flex flex-col gap-0.5" role="group" aria-label={groupLabel}>
+            {tools.map((opt) => {
+              const selected = currentTool === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => {
+                    setLastId(opt.id);
+                    setTool(opt.id);
+                    setOpen(false);
+                  }}
+                  aria-label={opt.label}
+                  className={`flex w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-2.5 py-2 text-left text-xs font-medium transition outline-none focus-visible:ring-2 focus-visible:ring-[#6965db] ${
+                    selected ? activePill : hoverItem
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5">
+                    <span className="flex h-5 w-5 shrink-0 items-center justify-center">{opt.icon}</span>
+                    <span>{opt.shortLabel ?? opt.label}</span>
+                  </span>
+                  <span className="flex items-center gap-1.5">
+                    {opt.keyHint && (
+                      <kbd
+                        className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-semibold ${
+                          selected
+                            ? 'bg-white/20 text-white'
+                            : isDark
+                              ? 'bg-white/10 text-slate-300'
+                              : 'bg-black/5 text-slate-600'
+                        }`}
+                      >
+                        {opt.keyHint}
+                      </kbd>
+                    )}
+                    {selected && <IconCheck size={14} stroke={2.4} aria-hidden="true" />}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </Dialog>
+      </Popover>
+    </div>
+  );
+}
 
 interface DrawingDockProps {
   isDark: boolean;
@@ -323,9 +497,27 @@ export const DrawingDock = memo(function DrawingDock({
   return (
     <AriaToolbar
       aria-label="Drawing tools"
-      className={`pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border p-2 xl:flex-nowrap ${island}`}
+      className={`pointer-events-auto flex min-w-0 max-w-full flex-wrap items-center justify-center gap-1 rounded-2xl border p-2 md:flex-nowrap ${island}`}
     >
-      {TOOLS.map((item) => {
+      {DOCK_ENTRIES.map((entry) => {
+        if (entry.kind === 'group') {
+          return (
+            <React.Fragment key={entry.id}>
+              <ToolGroupButton
+                groupLabel={entry.groupLabel}
+                tools={entry.tools}
+                currentTool={tool}
+                setTool={setTool}
+                isDark={isDark}
+                activePill={activePill}
+                hoverItem={hoverItem}
+              />
+              {entry.dividerAfter && <div className={`mx-0.5 hidden h-6 w-px shrink-0 sm:block ${divider}`} />}
+            </React.Fragment>
+          );
+        }
+
+        const item = entry.tool;
         const active = tool === item.id;
         if (item.id === 'sticky') {
           return (
@@ -650,7 +842,7 @@ export const DrawingDock = memo(function DrawingDock({
                 </span>
               )}
             </AriaToggle>
-            {item.dividerAfter && <div className={`mx-1 hidden h-6 w-px shrink-0 xl:block ${divider}`} />}
+            {item.dividerAfter && <div className={`mx-0.5 hidden h-6 w-px shrink-0 sm:block ${divider}`} />}
           </React.Fragment>
         );
       })}

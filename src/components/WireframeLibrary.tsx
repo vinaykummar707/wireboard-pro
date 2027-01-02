@@ -11,19 +11,30 @@ import {
 } from '@tabler/icons-react';
 import { memo, useEffect, useMemo, useRef, useState, type Ref } from 'react';
 import { Dialog, Heading, Modal, ModalOverlay } from 'react-aria-components';
+import {
+  CANVAS_BLOCK_CATEGORIES,
+  CANVAS_BLOCKS,
+  buildBlockPreviewElements,
+  type CanvasBlockCategory,
+} from '../data/canvasBlocks';
 import { ICON_CATEGORIES, WIREFRAME_ICONS, type IconCategory } from '../data/icons';
 import {
-  createDefaultTableData,
   NOTE_PRESETS,
   STAMP_PRESETS,
-  tableDataToText,
   type NotePreset,
 } from '../data/notes';
 import { getStickerDataUri, STICKER_CATEGORIES, type StickerCategory } from '../data/stickers';
-import { buildTemplate, makeEl, STARTER_FLOWS, type StarterFlow } from '../data/templates';
+import {
+  buildTemplate,
+  makeEl,
+  STARTER_FLOWS,
+  type StarterFlow,
+  type StarterFlowCategory,
+} from '../data/templates';
 import { WIREFRAME_NAMES } from '../data/wireframeNames';
 import { useBoardStore } from '../store/useBoardStore';
 import { WIREFRAME_THEME_OPTIONS } from '../theme/wireframeTheme';
+import { RENDER_MODE_BY_ID } from '../utils/renderModeContext';
 import { HAND_FONTS, type CanvasElement, type StampKind, type WireframeDef } from '../types/canvas';
 import { AriaButton, AriaSearch, AriaToggle } from './EditorUI';
 import { LiveElementPreview } from './LiveElementPreview';
@@ -44,18 +55,11 @@ type FilterId =
   | 'shapes'
   | 'icons';
 
-const CANVAS_BLOCKS: { id: string; name: string; desc: string; badge: string }[] = [
-  { id: 'table-basic', name: 'Interactive Table', desc: 'Editable 3×3 data grid', badge: '3×3' },
-  { id: 'table-matrix', name: 'Feature Matrix', desc: 'Compare plans or specs', badge: 'Matrix' },
-  { id: 'table-journey', name: 'User Journey Table', desc: 'Stages, actions & pain points', badge: 'UX' },
-  { id: 'swimlane-h', name: 'Horizontal Swimlane', desc: 'Organize flows by role or stage', badge: 'Lanes' },
-  { id: 'swimlane-v', name: 'Vertical Swimlane', desc: 'Sprint or phase columns', badge: 'Cols' },
-  { id: 'frame-mobile', name: 'Mobile Frame', desc: 'Responsive screen container', badge: '390×844' },
-  { id: 'frame-tablet', name: 'Tablet Frame', desc: 'iPad & tablet artboard', badge: '768×1024' },
-  { id: 'frame-desktop', name: 'Desktop Frame', desc: 'Web app viewport container', badge: '1440×900' },
-  { id: 'frame-slide', name: 'Slide Frame', desc: '16:9 presentation artboard', badge: '1280×720' },
-  { id: 'pin', name: 'Annotation Pin', desc: 'Numbered spec callout marker', badge: '#1' },
-  { id: 'callout', name: 'Callout Bubble', desc: 'Speech note for design critiques', badge: 'Note' },
+const STARTER_FLOW_CATEGORIES: { id: 'all' | StarterFlowCategory; label: string }[] = [
+  { id: 'all', label: 'All Flows' },
+  { id: 'product', label: 'Product & UI' },
+  { id: 'architecture', label: 'Cloud & Architecture' },
+  { id: 'workshop', label: 'Workshops' },
 ];
 
 const EXTRA_SHAPES: { id: string; name: string; desc: string }[] = [
@@ -65,82 +69,6 @@ const EXTRA_SHAPES: { id: string; name: string; desc: string }[] = [
   { id: 'divider', name: 'Divider Line', desc: 'Clean 1px layout separator' },
   { id: 'placeholder', name: 'X-Placeholder', desc: 'Wireframe media or ad slot' },
 ];
-
-function buildBlockPreviewElements(blockId: string): CanvasElement[] {
-  if (blockId === 'table-basic' || blockId === 'table-matrix' || blockId === 'table-journey') {
-    const preset = blockId === 'table-matrix' ? 'matrix' : blockId === 'table-journey' ? 'journey' : 'basic';
-    const td = createDefaultTableData(preset);
-    const w = preset === 'basic' ? 420 : 540;
-    const h = preset === 'basic' ? 180 : 220;
-    return [
-      makeEl('table', {
-        x: 0,
-        y: 0,
-        w,
-        h,
-        fill: 'transparent',
-        stroke: '#94a3b8',
-        radius: 8,
-        tableData: td,
-        text: tableDataToText(td),
-      }),
-    ];
-  }
-  if (blockId === 'swimlane-h' || blockId === 'swimlane-v') {
-    const orientation = blockId === 'swimlane-v' ? 'vertical' : 'horizontal';
-    return [
-      makeEl('swimlane', {
-        x: 0,
-        y: 0,
-        w: 520,
-        h: 280,
-        fill: 'transparent',
-        stroke: '#94a3b8',
-        strokeStyle: 'dashed',
-        radius: 12,
-        swimlaneOrientation: orientation,
-        text: orientation === 'vertical' ? 'Discovery\nDesign\nBuild' : 'User\nSystem',
-      }),
-    ];
-  }
-  if (blockId.startsWith('frame-')) {
-    const dims: Record<string, [number, number, string]> = {
-      'frame-mobile': [220, 380, 'Mobile 1'],
-      'frame-tablet': [300, 380, 'Tablet 1'],
-      'frame-desktop': [460, 290, 'Desktop 1'],
-      'frame-slide': [440, 250, 'Slide 1'],
-    };
-    const [w, h, label] = dims[blockId] ?? [320, 240, 'Frame 1'];
-    return [makeEl('frame', { x: 0, y: 0, w, h, fill: 'transparent', radius: 12, text: label })];
-  }
-  if (blockId === 'pin') {
-    return [
-      makeEl('pin', {
-        x: 0,
-        y: 0,
-        w: 28,
-        h: 28,
-        stroke: '#ffffff',
-        fill: '#4f46e5',
-        fontSize: 12,
-        pinNumber: 1,
-        text: 'Spec note',
-      }),
-    ];
-  }
-  return [
-    makeEl('callout', {
-      x: 0,
-      y: 0,
-      w: 220,
-      h: 96,
-      stroke: '#334155',
-      fill: '#fef9c3',
-      radius: 12,
-      text: 'Callout note',
-    }),
-  ];
-}
 
 function buildNotePreviewElements(preset: NotePreset): CanvasElement[] {
   return [
@@ -274,15 +202,22 @@ export const WireframeLibrary = memo(function WireframeLibrary({
   insertWireframe, insertIcon, insertShape, insertNote, insertBlock, insertStamp, requestTemplate,
 }: WireframeLibraryProps) {
   const wireframeTheme = useBoardStore((s) => s.wireframeTheme);
-  const setWireframeTheme = useBoardStore((s) => s.setWireframeTheme);
   const sketchMode = useBoardStore((s) => s.sketchMode);
+  const renderMode = useBoardStore((s) => s.renderMode);
   const canvasFont = useBoardStore((s) => s.canvasFont);
   const activeFontFamily = useMemo(
     () => HAND_FONTS.find((f) => f.id === canvasFont)?.family,
     [canvasFont],
   );
+  const activeWfTheme = useMemo(
+    () => WIREFRAME_THEME_OPTIONS.find((opt) => opt.id === wireframeTheme) ?? WIREFRAME_THEME_OPTIONS[0],
+    [wireframeTheme],
+  );
+  const activeRenderMode = RENDER_MODE_BY_ID[renderMode];
 
   const [filter, setFilter] = useState<FilterId>('all');
+  const [flowCat, setFlowCat] = useState<'all' | StarterFlowCategory>('all');
+  const [blockCat, setBlockCat] = useState<CanvasBlockCategory>('all');
   const [iconCat, setIconCat] = useState<IconCategory>('all');
   const [stickerCat, setStickerCat] = useState<'all' | StickerCategory>('all');
   const [query, setQuery] = useState('');
@@ -388,11 +323,16 @@ export const WireframeLibrary = memo(function WireframeLibrary({
   }, [iconCat, qNorm]);
 
   const filteredBlocks = useMemo(() => {
-    if (!qNorm) return CANVAS_BLOCKS;
-    return CANVAS_BLOCKS.filter(
-      (b) => b.name.toLowerCase().includes(qNorm) || b.desc.toLowerCase().includes(qNorm) || b.badge.toLowerCase().includes(qNorm),
-    );
-  }, [qNorm]);
+    return CANVAS_BLOCKS.filter((b) => {
+      const catOk = qNorm || blockCat === 'all' || b.category === blockCat;
+      const qOk = !qNorm
+        || b.name.toLowerCase().includes(qNorm)
+        || b.desc.toLowerCase().includes(qNorm)
+        || b.badge.toLowerCase().includes(qNorm)
+        || b.category.toLowerCase().includes(qNorm);
+      return catOk && qOk;
+    });
+  }, [blockCat, qNorm]);
 
   const filteredNotes = useMemo(() => {
     if (!qNorm) return NOTE_PRESETS;
@@ -420,11 +360,15 @@ export const WireframeLibrary = memo(function WireframeLibrary({
   }, [qNorm]);
 
   const filteredFlows = useMemo(() => {
-    if (!qNorm) return STARTER_FLOWS;
-    return STARTER_FLOWS.filter(
-      (fl) => fl.title.toLowerCase().includes(qNorm) || fl.description.toLowerCase().includes(qNorm),
-    );
-  }, [qNorm]);
+    return STARTER_FLOWS.filter((fl) => {
+      const catOk = qNorm || flowCat === 'all' || fl.category === flowCat;
+      const qOk = !qNorm
+        || fl.title.toLowerCase().includes(qNorm)
+        || fl.description.toLowerCase().includes(qNorm)
+        || fl.category.toLowerCase().includes(qNorm);
+      return catOk && qOk;
+    });
+  }, [flowCat, qNorm]);
 
   const filtered = useMemo(() => {
     if (!wireframes) return [];
@@ -459,8 +403,8 @@ export const WireframeLibrary = memo(function WireframeLibrary({
     : 'border-slate-200/90 bg-white hover:border-indigo-400/70 hover:shadow-md hover:shadow-slate-900/5';
 
   const previewStageBase = isDark
-    ? 'bg-[#17171d] border border-white/[0.07] group-hover:bg-[#1a1a22]'
-    : 'bg-[#f4f6fa] border border-slate-200/75 group-hover:bg-[#eef2ff]/60';
+    ? 'bg-[#17171d] border-b border-white/[0.07] group-hover:bg-[#1a1a22]'
+    : 'bg-[#f4f6fa] border-b border-slate-200/75 group-hover:bg-[#eef2ff]/60';
 
   const renderSectionHeader = (title: string, count: number, subtitle?: string) => (
     <div className="mb-4 flex items-baseline justify-between gap-3">
@@ -499,23 +443,24 @@ export const WireframeLibrary = memo(function WireframeLibrary({
           }}
           title={`${wf.name} — Click to insert`}
           aria-label={wf.name}
-          className={`flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${cardBase}`}
+          className={`flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border text-left transition-all duration-150 ${cardBase}`}
         >
-          <div className={`flex h-36 w-full items-center justify-center overflow-hidden rounded-xl transition-colors ${previewStageBase}`}>
+          <div className={`flex h-40 w-full items-center justify-center overflow-hidden transition-colors ${previewStageBase}`}>
             {previewEls && (
               <LiveElementPreview
                 elements={previewEls}
                 isDark={isDark}
                 wireframeTheme={wireframeTheme}
                 sketchMode={sketchMode}
+                renderMode={renderMode}
                 fontFamily={activeFontFamily}
-                padding={12}
+                padding={8}
                 maxScale={1.08}
                 className="transition-transform duration-150 group-hover:scale-[1.03]"
               />
             )}
           </div>
-          <div className="mt-3 flex items-center justify-between gap-2 px-0.5">
+          <div className="flex items-center justify-between gap-2 px-3.5 py-3">
             <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--wb-ink)]">
               {wf.name}
             </span>
@@ -533,7 +478,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
             e.stopPropagation();
             toggleFavorite(wf.id);
           }}
-          className={`absolute top-5 right-5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border transition ${
+          className={`absolute top-2.5 right-2.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg border transition ${
             isFav
               ? 'border-amber-400/40 bg-amber-500/15 text-amber-500 opacity-100'
               : 'border-transparent bg-[var(--wb-surface)]/80 text-[var(--wb-ink-muted)] opacity-0 hover:text-amber-500 group-hover:opacity-100'
@@ -556,23 +501,24 @@ export const WireframeLibrary = memo(function WireframeLibrary({
           closeLibrary();
           requestTemplate(flow, opener);
         }}
-        className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${cardBase}`}
+        className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border text-left transition-all duration-150 ${cardBase}`}
       >
-        <div className={`flex h-40 w-full items-center justify-center overflow-hidden rounded-xl transition-colors ${previewStageBase}`}>
+        <div className={`flex h-44 w-full items-center justify-center overflow-hidden transition-colors ${previewStageBase}`}>
           {previewEls && (
             <LiveElementPreview
               elements={previewEls}
               isDark={isDark}
               wireframeTheme={wireframeTheme}
               sketchMode={sketchMode}
+              renderMode={renderMode}
               fontFamily={activeFontFamily}
-              padding={10}
+              padding={8}
               maxScale={0.55}
               className="transition-transform duration-150 group-hover:scale-[1.03]"
             />
           )}
         </div>
-        <div className="mt-3 flex items-start justify-between gap-2 px-0.5">
+        <div className="flex items-start justify-between gap-2 px-3.5 py-3">
           <div className="min-w-0 flex-1">
             <div className="truncate text-[13px] font-semibold text-[var(--wb-ink)]">{flow.title}</div>
             <div className="mt-0.5 truncate text-[11px] text-[var(--wb-ink-muted)]">{flow.description}</div>
@@ -602,27 +548,30 @@ export const WireframeLibrary = memo(function WireframeLibrary({
         if (!pinned) closeLibrary();
       }}
       title={`${block.name} — Click to insert`}
-      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${cardBase}`}
+      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border text-left transition-all duration-150 ${cardBase}`}
     >
-      <div className={`flex h-36 w-full items-center justify-center overflow-hidden rounded-xl transition-colors ${previewStageBase}`}>
+      <div className={`flex h-40 w-full items-center justify-center overflow-hidden transition-colors ${previewStageBase}`}>
         <LiveElementPreview
           elements={BLOCK_PREVIEW_MAP[block.id]}
           isDark={isDark}
           wireframeTheme={wireframeTheme}
           sketchMode={sketchMode}
+          renderMode={renderMode}
           fontFamily={activeFontFamily}
-          padding={12}
+          padding={8}
           maxScale={1.05}
           className="transition-transform duration-150 group-hover:scale-[1.03]"
         />
       </div>
-      <div className="mt-3 flex items-center justify-between gap-2 px-0.5">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--wb-ink)]">{block.name}</span>
-        <span className="shrink-0 rounded-md bg-[var(--wb-surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--wb-ink-muted)]">
-          {block.badge}
-        </span>
+      <div className="flex flex-col px-3.5 py-3">
+        <div className="flex items-center justify-between gap-2">
+          <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[var(--wb-ink)]">{block.name}</span>
+          <span className="shrink-0 rounded-md bg-[var(--wb-surface-subtle)] px-2 py-0.5 font-mono text-[10px] font-semibold text-[var(--wb-ink-muted)]">
+            {block.badge}
+          </span>
+        </div>
+        <span className="mt-0.5 truncate text-[11px] text-[var(--wb-ink-muted)]">{block.desc}</span>
       </div>
-      <span className="mt-0.5 truncate px-0.5 text-[11px] text-[var(--wb-ink-muted)]">{block.desc}</span>
     </button>
   );
 
@@ -640,21 +589,22 @@ export const WireframeLibrary = memo(function WireframeLibrary({
         if (!pinned) closeLibrary();
       }}
       title={`${preset.name} — Click to insert`}
-      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${cardBase}`}
+      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border text-left transition-all duration-150 ${cardBase}`}
     >
-      <div className={`flex h-36 w-full items-center justify-center overflow-hidden rounded-xl transition-colors ${previewStageBase}`}>
+      <div className={`flex h-40 w-full items-center justify-center overflow-hidden transition-colors ${previewStageBase}`}>
         <LiveElementPreview
           elements={NOTE_PREVIEW_MAP[preset.id]}
           isDark={isDark}
           wireframeTheme={wireframeTheme}
           sketchMode={sketchMode}
+          renderMode={renderMode}
           fontFamily={activeFontFamily}
-          padding={12}
+          padding={8}
           maxScale={0.95}
           className="transition-transform duration-150 group-hover:scale-[1.03]"
         />
       </div>
-      <div className="mt-3 px-0.5">
+      <div className="px-3.5 py-3">
         <div className="truncate text-[13px] font-semibold text-[var(--wb-ink)]">{preset.name}</div>
         <div className="mt-0.5 truncate text-[11px] text-[var(--wb-ink-muted)]">{preset.desc}</div>
       </div>
@@ -675,17 +625,17 @@ export const WireframeLibrary = memo(function WireframeLibrary({
         if (!pinned) closeLibrary();
       }}
       title={`${st.name} — Click to insert`}
-      className={`group flex h-full w-full cursor-pointer flex-col items-stretch overflow-hidden rounded-2xl border p-3 text-center transition-all duration-150 ${cardBase}`}
+      className={`group flex h-full w-full cursor-pointer flex-col items-stretch overflow-hidden rounded-2xl border text-center transition-all duration-150 ${cardBase}`}
     >
-      <div className={`flex h-28 w-full items-center justify-center rounded-xl p-3 transition-colors ${previewStageBase}`}>
+      <div className={`flex h-30 w-full items-center justify-center p-3 transition-colors ${previewStageBase}`}>
         <img
           src={getStickerDataUri(st.id)}
           alt={st.name}
           draggable={false}
-          className="h-16 w-16 object-contain transition-transform duration-150 group-hover:scale-110"
+          className="h-18 w-18 object-contain transition-transform duration-150 group-hover:scale-110"
         />
       </div>
-      <span className="mt-2.5 w-full truncate px-1 text-[12px] font-semibold text-[var(--wb-ink)]">
+      <span className="w-full truncate px-2.5 py-2.5 text-[12px] font-semibold text-[var(--wb-ink)]">
         {st.name}
       </span>
     </button>
@@ -704,21 +654,22 @@ export const WireframeLibrary = memo(function WireframeLibrary({
         insertShape(sh.id);
         if (!pinned) closeLibrary();
       }}
-      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border p-3.5 text-left transition-all duration-150 ${cardBase}`}
+      className={`group flex h-full w-full cursor-pointer flex-col overflow-hidden rounded-2xl border text-left transition-all duration-150 ${cardBase}`}
     >
-      <div className={`flex h-36 w-full items-center justify-center overflow-hidden rounded-xl transition-colors ${previewStageBase}`}>
+      <div className={`flex h-40 w-full items-center justify-center overflow-hidden transition-colors ${previewStageBase}`}>
         <LiveElementPreview
           elements={SHAPE_PREVIEW_MAP[sh.id]}
           isDark={isDark}
           wireframeTheme={wireframeTheme}
           sketchMode={sketchMode}
+          renderMode={renderMode}
           fontFamily={activeFontFamily}
-          padding={14}
+          padding={10}
           maxScale={1.05}
           className="transition-transform duration-150 group-hover:scale-[1.04]"
         />
       </div>
-      <div className="mt-3 px-0.5">
+      <div className="px-3.5 py-3">
         <div className="truncate text-[13px] font-semibold text-[var(--wb-ink)]">{sh.name}</div>
         <div className="mt-0.5 truncate text-[11px] text-[var(--wb-ink-muted)]">{sh.desc}</div>
       </div>
@@ -740,9 +691,9 @@ export const WireframeLibrary = memo(function WireframeLibrary({
       }}
       title={`${ic.name} — Click to insert`}
       aria-label={`Insert ${ic.name} icon`}
-      className={`group flex h-full w-full cursor-pointer flex-col items-stretch overflow-hidden rounded-2xl border p-2.5 text-center transition-all duration-150 ${cardBase}`}
+      className={`group flex h-full w-full cursor-pointer flex-col items-stretch overflow-hidden rounded-2xl border text-center transition-all duration-150 ${cardBase}`}
     >
-      <div className={`flex h-16 w-full items-center justify-center rounded-xl transition-colors ${previewStageBase}`}>
+      <div className={`flex h-18 w-full items-center justify-center transition-colors ${previewStageBase}`}>
         <svg
           viewBox="0 0 24 24"
           className="h-7 w-7 text-[var(--wb-ink)] transition-transform duration-150 group-hover:scale-110"
@@ -759,7 +710,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
           ))}
         </svg>
       </div>
-      <span className="mt-2 w-full truncate px-0.5 text-[11px] font-medium text-[var(--wb-ink)]">
+      <span className="w-full truncate px-2 py-2 text-[11px] font-medium text-[var(--wb-ink)]">
         {ic.name}
       </span>
     </button>
@@ -830,7 +781,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-[var(--wb-ink-muted)]">
-                        Live themed previews — switch Wireframe Style to preview every component before inserting.
+                        Live previews synced automatically from your canvas Board Style.
                       </p>
                     </div>
                   </div>
@@ -861,7 +812,7 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                   </div>
                 </div>
 
-                {/* Search + Wireframe Style Bar */}
+                {/* Search + Synced Board Style Indicator */}
                 <div
                   className={`flex shrink-0 flex-wrap items-center justify-between gap-4 border-b px-6 py-3.5 sm:px-8 ${
                     isDark ? 'border-white/10 bg-[#202027]' : 'border-slate-200/80 bg-white/80'
@@ -879,37 +830,27 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                   </div>
 
                   <div
-                    className="flex flex-wrap items-center gap-2"
-                    role="group"
-                    aria-label="Wireframe palette theme"
+                    className="flex items-center gap-2 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] px-3 py-1.5 text-xs"
+                    title="Library previews automatically match your active canvas Board Style"
                   >
-                    <span className="text-[11px] font-bold uppercase tracking-wider text-[var(--wb-ink-muted)]">
-                      Wireframe Style
+                    <span
+                      className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
+                      style={{
+                        backgroundColor:
+                          renderMode !== 'clean' && renderMode !== 'sketch'
+                            ? (activeRenderMode?.swatchAccent ?? activeWfTheme.swatch)
+                            : activeWfTheme.swatch,
+                      }}
+                      aria-hidden="true"
+                    />
+                    <span className="text-[11px] font-medium text-[var(--wb-ink-muted)]">Synced with canvas:</span>
+                    <span className="text-[11px] font-semibold text-[var(--wb-ink)]">
+                      {renderMode === 'clean'
+                        ? activeWfTheme.label
+                        : renderMode === 'sketch'
+                        ? `${activeWfTheme.label} · Sketch`
+                        : (activeRenderMode?.label ?? renderMode)}
                     </span>
-                    <div className="flex items-center gap-1 rounded-xl border border-[var(--wb-border)] bg-[var(--wb-surface-subtle)] p-1">
-                      {WIREFRAME_THEME_OPTIONS.map((opt) => {
-                        const selected = wireframeTheme === opt.id;
-                        return (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setWireframeTheme(opt.id)}
-                            title={`Wireframe theme: ${opt.label}`}
-                            aria-pressed={selected}
-                            className={`flex cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-[11px] font-semibold transition ${
-                              selected ? activePill : hoverItem
-                            }`}
-                          >
-                            <span
-                              className="h-2.5 w-2.5 shrink-0 rounded-full border border-white/40"
-                              style={{ backgroundColor: opt.swatch }}
-                              aria-hidden="true"
-                            />
-                            <span>{opt.label}</span>
-                          </button>
-                        );
-                      })}
-                    </div>
                   </div>
                 </div>
 
@@ -1071,22 +1012,52 @@ export const WireframeLibrary = memo(function WireframeLibrary({
                       <section>
                         {renderSectionHeader(
                           'Starter Flow Templates',
-                          STARTER_FLOWS.length,
-                          'Ready-made multi-screen layouts and workshops',
+                          filteredFlows.length,
+                          'Product flows, enterprise cloud architectures & workshops',
                         )}
+                        <div className="mb-6 flex flex-wrap items-center gap-2">
+                          {STARTER_FLOW_CATEGORIES.map((cat) => (
+                            <AriaButton
+                              key={cat.id}
+                              onPress={() => setFlowCat(cat.id)}
+                              className={`h-8 rounded-full px-3.5 text-xs font-semibold ${
+                                flowCat === cat.id
+                                  ? activePill
+                                  : `border border-[var(--wb-border)] bg-[var(--wb-surface)] ${hoverItem}`
+                              }`}
+                            >
+                              {cat.label}
+                            </AriaButton>
+                          ))}
+                        </div>
                         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                          {STARTER_FLOWS.map((flow) => renderTemplateCard(flow))}
+                          {filteredFlows.map((flow) => renderTemplateCard(flow))}
                         </div>
                       </section>
                     ) : filter === 'blocks' ? (
                       <section>
                         {renderSectionHeader(
                           'Canvas Blocks',
-                          CANVAS_BLOCKS.length,
-                          'Tables, swimlanes, device frames & callouts',
+                          filteredBlocks.length,
+                          'Brainstorming, frameworks, cloud architecture, tables & specs',
                         )}
+                        <div className="mb-6 flex flex-wrap items-center gap-2">
+                          {CANVAS_BLOCK_CATEGORIES.map((cat) => (
+                            <AriaButton
+                              key={cat.id}
+                              onPress={() => setBlockCat(cat.id)}
+                              className={`h-8 rounded-full px-3.5 text-xs font-semibold ${
+                                blockCat === cat.id
+                                  ? activePill
+                                  : `border border-[var(--wb-border)] bg-[var(--wb-surface)] ${hoverItem}`
+                              }`}
+                            >
+                              {cat.label}
+                            </AriaButton>
+                          ))}
+                        </div>
                         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3">
-                          {CANVAS_BLOCKS.map((b) => renderBlockCard(b))}
+                          {filteredBlocks.map((b) => renderBlockCard(b))}
                         </div>
                       </section>
                     ) : filter === 'notes' ? (

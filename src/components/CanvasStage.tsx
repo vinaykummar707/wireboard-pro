@@ -1,6 +1,7 @@
 import React, { memo, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { checkpointBoardSave, flushBoardSave, hasSavedBoard, useBoardStore } from '../store/useBoardStore';
+import { buildCanvasBlockAt } from '../data/canvasBlocks';
 import { makeEl } from '../data/templates';
 import { createDefaultTableData, NOTE_PRESET_BY_ID, STAMP_PRESET_BY_ID, tableDataToText } from '../data/notes';
 import { getStickerDataUri } from '../data/stickers';
@@ -12,7 +13,8 @@ import { prepareAlignmentGuides } from '../utils/alignmentGuides';
 import { cloneElement, cloneLayoutDraft, detachFromFrame, duplicateElements, duplicateIntoBoard, nudgeElements, stepElementOrder } from '../utils/boardElements';
 import { adoptFrameChildren, applyAutoLayout, computeDropTarget, enforceFrameZOrder, fitFrameToChildren, getAncestorClipChain, getDescendantIds, isEffectivelyHidden, isEffectivelyLocked, placeElementsInFrameSlot, unwrapFrame, wrapSelectionInFrame, type DropTargetInfo } from '../utils/autoLayout';
 import { computeInitialImageSize, copyImageToClipboard, downloadImageSrc } from '../utils/imageProcessing';
-import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type ImageCrop, type Point, type StickyVariant, type WireframeTheme } from '../types/canvas';
+import { HAND_FONTS, type AnchorSide, type Bounds, type Camera, type CanvasElement, type ImageCrop, type Point, type RenderMode, type StickyVariant, type WireframeTheme } from '../types/canvas';
+import { resolveRenderSurface } from '../utils/renderModeContext';
 import { getContrastTextColor } from '../theme/tokens';
 import { getElementTextSlots, hitTestTextSlot, type TextSlot } from '../utils/inlineTextSlots';
 import { resolveWireframePalette } from '../theme/wireframeTheme';
@@ -314,7 +316,7 @@ function ImageCropOverlay({ element, isDark, onDone }: { element: CanvasElement;
 }
 
 export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitInsets, updateZoomPreview, onViewportChange, removeElements, elementLabel, onReplaceImage, onMediaToast }: CanvasStageProps) {
-  const { activePageId, elements, selectedIds, theme, wireframeTheme, gridMode, pageBackground, sketchMode, canvasFont, croppingElementId, setCroppingElementId } = useBoardStore(useShallow((state) => ({
+  const { activePageId, elements, selectedIds, theme, wireframeTheme, gridMode, pageBackground, sketchMode, renderMode, canvasFont, croppingElementId, setCroppingElementId } = useBoardStore(useShallow((state) => ({
     activePageId: state.activePageId,
     elements: state.elements,
     selectedIds: state.selectedIds,
@@ -323,6 +325,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     gridMode: state.gridMode,
     pageBackground: state.pageBackground,
     sketchMode: state.sketchMode,
+    renderMode: state.renderMode,
     canvasFont: state.canvasFont,
     croppingElementId: state.croppingElementId,
     setCroppingElementId: state.setCroppingElementId,
@@ -366,6 +369,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     };
   }, [anchorsFor]);
   const sketchRef = useRef(sketchMode);
+  const renderModeRef = useRef<RenderMode>(renderMode);
   const wfThemeRef = useRef<WireframeTheme>(wireframeTheme);
   const fastRenderRef = useRef(false);
 
@@ -665,6 +669,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     selRef.current = selectedIds;
     themeRef.current = theme;
     sketchRef.current = sketchMode;
+    renderModeRef.current = renderMode;
     wfThemeRef.current = wireframeTheme;
     gridRef.current = gridMode;
     bgRef.current = pageBackground;
@@ -672,7 +677,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     editingRef.current = editingId;
     markDirty();
     updateZoomPreview(camRef.current.zoom);
-  }, [activePageId, elements, selectedIds, theme, sketchMode, wireframeTheme, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
+  }, [activePageId, elements, selectedIds, theme, sketchMode, renderMode, wireframeTheme, gridMode, pageBackground, activeFontFamily, editingId, cancelGesture, markDirty, updateZoomPreview]);
 
   // Camera movement updates the canvas without subscribing the editor chrome
   // to the camera object. The zoom readout selects only the rounded percent.
@@ -692,12 +697,14 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     const inkCanvas = inkCanvasRef.current;
     const inkContext = inkCanvas?.getContext('2d');
     if (!native || !inkCanvas || !inkContext) return;
-    const renderOptions: { sketchMode: boolean; fastRender: boolean; wireframeTheme: WireframeTheme } = {
+    const renderOptions: { sketchMode: boolean; renderMode: RenderMode; fastRender: boolean; wireframeTheme: WireframeTheme } = {
       sketchMode: false,
+      renderMode: renderModeRef.current,
       fastRender: false,
       wireframeTheme: wfThemeRef.current,
     };
     const ctx: CanvasRenderingContext2D & DrawingContext = Object.assign(native, { renderOptions });
+    const inkCtx: CanvasRenderingContext2D & DrawingContext = Object.assign(inkContext, { renderOptions });
     let mounted = true;
     let loadingMidFi = false;
     const loadMidFi = () => {
@@ -738,6 +745,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
     let lastViewport: Camera | null = null;
     const render = () => {
       renderOptions.sketchMode = sketchRef.current;
+      renderOptions.renderMode = renderModeRef.current;
       renderOptions.fastRender = fastRenderRef.current;
       renderOptions.wireframeTheme = wfThemeRef.current;
       const cam = camRef.current;
@@ -749,9 +757,9 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       const sel = selRef.current;
       const curTheme = themeRef.current;
       const curGrid = gridRef.current;
-      const curBg = bgRef.current || (curTheme === 'dark' ? '#121215' : '#f8f9fa');
-      const gridOnDark = isDarkColor(curBg);
-      const effectiveTheme = bgRef.current ? (gridOnDark ? 'dark' : 'light') : curTheme;
+      const surface = resolveRenderSurface(renderModeRef.current, bgRef.current, curTheme);
+      const curBg = surface.background;
+      const effectiveTheme = surface.effectiveTheme;
       const curFont = fontRef.current;
       const curEdit = editingRef.current;
       const interaction = interactRef.current;
@@ -801,17 +809,17 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         const sy = Math.floor((-cam.y / z) / step) * step;
         const ex = sx + vw / z + step * 2, ey = sy + vh / z + step * 2;
         if (curGrid === 'dots') {
-          ctx.fillStyle = gridOnDark ? 'rgba(148,163,184,0.28)' : 'rgba(100,116,139,0.28)';
+          ctx.fillStyle = surface.gridDotColor;
           for (let x = sx; x < ex; x += step) for (let y = sy; y < ey; y += step) ctx.fillRect(x - 1, y - 1, 2, 2);
         } else if (curGrid === 'lines') {
-          ctx.strokeStyle = gridOnDark ? 'rgba(148,163,184,0.12)' : 'rgba(100,116,139,0.14)';
+          ctx.strokeStyle = surface.gridLineColor;
           ctx.lineWidth = 1 / z;
           ctx.beginPath();
           for (let x = sx; x < ex; x += step) { ctx.moveTo(x, sy); ctx.lineTo(x, ey); }
           for (let y = sy; y < ey; y += step) { ctx.moveTo(sx, y); ctx.lineTo(ex, y); }
           ctx.stroke();
         } else {
-          ctx.strokeStyle = gridOnDark ? 'rgba(148,163,184,0.24)' : 'rgba(100,116,139,0.24)';
+          ctx.strokeStyle = surface.gridCrossColor;
           ctx.lineWidth = 1 / z;
           const arm = 3 / z;
           ctx.beginPath();
@@ -1090,11 +1098,13 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
       inkContext.clearRect(0, 0, vw, vh);
       if (ink) {
         const camera = camRef.current;
+        renderOptions.sketchMode = sketchRef.current;
+        renderOptions.renderMode = renderModeRef.current;
         inkContext.save();
         inkContext.translate(camera.x, camera.y);
         inkContext.scale(camera.zoom, camera.zoom);
-        const inkTheme = bgRef.current ? (isDarkColor(bgRef.current) ? 'dark' : 'light') : themeRef.current;
-        drawElement(inkContext, ink, null, inkTheme, fontRef.current, undefined, {
+        const inkTheme = resolveRenderSurface(renderModeRef.current, bgRef.current, themeRef.current).effectiveTheme;
+        drawElement(inkCtx, ink, null, inkTheme, fontRef.current, undefined, {
           bounds: { x: ink.x, y: ink.y, w: ink.w, h: ink.h },
         });
         inkContext.restore();
@@ -1419,7 +1429,7 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
         w: 28,
         h: 28,
         stroke: '#ffffff',
-        fill: '#4f46e5',
+        fill: 'transparent',
         fontSize: 12,
         pinNumber: maxPin + 1,
         text: '',
@@ -2072,61 +2082,20 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
             e.preventDefault();
             const current = useBoardStore.getState();
             const w = screenToWorld(e.clientX, e.clientY, camRef.current);
-            let element: CanvasElement | null = null;
-            if (blockId === 'table-basic' || blockId === 'table-matrix' || blockId === 'table-journey') {
-              const preset = blockId === 'table-matrix' ? 'matrix' : blockId === 'table-journey' ? 'journey' : 'basic';
-              const td = createDefaultTableData(preset);
-              const dw = preset === 'basic' ? 420 : 540;
-              const dh = preset === 'basic' ? 180 : 220;
-              element = makeEl('table', {
-                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
-                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
-                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', radius: 8, tableData: td, text: tableDataToText(td),
-              });
-            } else if (blockId === 'swimlane-h' || blockId === 'swimlane-v') {
-              const orientation = blockId === 'swimlane-v' ? 'vertical' : 'horizontal';
-              const dw = orientation === 'vertical' ? 760 : 840;
-              const dh = orientation === 'vertical' ? 480 : 440;
-              element = makeEl('swimlane', {
-                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
-                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
-                w: dw, h: dh, fill: 'transparent', stroke: '#94a3b8', strokeStyle: 'dashed', radius: 12,
-                swimlaneOrientation: orientation,
-                text: orientation === 'vertical' ? 'Discovery\nDesign\nBuild' : 'User\nSystem',
-              });
-            } else if (blockId.startsWith('frame-')) {
-              const dims: Record<string, [number, number, string]> = {
-                'frame-mobile': [390, 844, 'Mobile'],
-                'frame-tablet': [768, 1024, 'Tablet'],
-                'frame-desktop': [1440, 900, 'Desktop'],
-                'frame-slide': [1280, 720, 'Slide'],
-              };
-              const [dw, dh, prefix] = dims[blockId] ?? [390, 844, 'Frame'];
-              const n = current.elements.filter((x) => x.type === 'frame').length + 1;
-              element = makeEl('frame', {
-                x: snapVal(Math.round(w.x - dw / 2), current.snapToGrid),
-                y: snapVal(Math.round(w.y - dh / 2), current.snapToGrid),
-                w: dw, h: dh, fill: 'transparent', radius: 12, text: `${prefix} ${n}`,
-              });
-            } else if (blockId === 'pin') {
-              const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
-              element = makeEl('pin', {
-                x: snapVal(Math.round(w.x - 14), current.snapToGrid),
-                y: snapVal(Math.round(w.y - 14), current.snapToGrid),
-                w: 28, h: 28, stroke: '#ffffff', fill: '#4f46e5', fontSize: 12, pinNumber: maxPin + 1, text: 'Spec note',
-              });
-            } else if (blockId === 'callout') {
-              element = makeEl('callout', {
-                x: snapVal(Math.round(w.x - 110), current.snapToGrid),
-                y: snapVal(Math.round(w.y - 48), current.snapToGrid),
-                w: 220, h: 96, stroke: current.style.stroke, fill: '#fef9c3', radius: 12, text: 'Callout note',
-              });
-            }
-            if (element) {
-              const next = [...current.elements, element];
+            const cx = snapVal(Math.round(w.x), current.snapToGrid);
+            const cy = snapVal(Math.round(w.y), current.snapToGrid);
+            const frameCount = current.elements.filter((x) => x.type === 'frame').length;
+            const maxPin = current.elements.reduce((max, item) => (item.type === 'pin' ? Math.max(max, item.pinNumber ?? 0) : max), 0);
+            const created = buildCanvasBlockAt(blockId, cx, cy, {
+              frameCount,
+              maxPin,
+              stroke: current.style.stroke,
+            });
+            if (created.length > 0) {
+              const next = [...current.elements, ...created];
               enforceFrameZOrder(next);
               current.setElements(next, true);
-              current.setSelectedIds([element.id]);
+              current.setSelectedIds(created.map((el) => el.id));
               current.setTool('select');
             }
             return;
@@ -2804,9 +2773,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                       const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
                       setContextMenu(null);
                       const { exportElementsToPng } = await import('../utils/exportPng');
-                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
-                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
-                      const blob = await exportElementsToPng(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
+                      const surface = resolveRenderSurface(st.renderMode, st.pageBackground, st.theme);
+                      const blob = await exportElementsToPng(subset, { theme: surface.effectiveTheme, background: surface.background, font: activeFontFamily, sketchMode: st.sketchMode, renderMode: st.renderMode, wireframeTheme: st.wireframeTheme });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');
                       a.href = url;
@@ -2822,9 +2790,8 @@ export const CanvasStage = memo(function CanvasStage({ ref, openLayers, getFitIn
                       const subset = st.elements.filter((el) => el.id === frame.id || desc.has(el.id));
                       setContextMenu(null);
                       const { exportElementsToSvg } = await import('../utils/exportSvg');
-                      const exportBg = st.pageBackground || (st.theme === 'dark' ? '#121215' : '#f8f9fa');
-                      const exportTheme = st.pageBackground ? (isDarkColor(st.pageBackground) ? 'dark' : 'light') : st.theme;
-                      const svg = exportElementsToSvg(subset, { theme: exportTheme, background: exportBg, font: activeFontFamily, sketchMode: st.sketchMode, wireframeTheme: st.wireframeTheme });
+                      const surface = resolveRenderSurface(st.renderMode, st.pageBackground, st.theme);
+                      const svg = exportElementsToSvg(subset, { theme: surface.effectiveTheme, background: surface.background, font: activeFontFamily, sketchMode: st.sketchMode, renderMode: st.renderMode, wireframeTheme: st.wireframeTheme });
                       const blob = new Blob([svg], { type: 'image/svg+xml;charset=utf-8' });
                       const url = URL.createObjectURL(blob);
                       const a = document.createElement('a');

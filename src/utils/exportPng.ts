@@ -47,10 +47,12 @@ export async function exportElementsToPng(elements: CanvasElement[], options: Pa
   canvas.height = pixelHeight;
   const context = canvas.getContext('2d');
   if (!context) throw new Error('Canvas is unavailable.');
+  const effectiveMode = options.renderMode ?? (options.sketchMode ? 'sketch' : 'clean');
   const drawing = Object.assign(context, {
     drawMidFi: drawMidFiWireframe,
     renderOptions: {
-      sketchMode: options.sketchMode ?? false,
+      sketchMode: effectiveMode === 'sketch',
+      renderMode: effectiveMode,
       fastRender: false,
       wireframeTheme: options.wireframeTheme ?? 'indigo',
     },

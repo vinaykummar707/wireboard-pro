@@ -1,4 +1,4 @@
-import type { ArrowHead, Bounds, CanvasElement, Point, StrokeStyle, TextDecoration, ThemeMode, VerticalAlign, WireframeTheme } from '../types/canvas';
+import type { ArrowHead, Bounds, CanvasElement, Point, RenderMode, StrokeStyle, TextDecoration, ThemeMode, VerticalAlign, WireframeTheme } from '../types/canvas';
 import { getBounds, getConnectorMidpoint } from './geometry';
 import { getContrastTextColor } from '../theme/tokens';
 import { buildWfFont, parseControlState, parsePercentFromText, parseRatingFromText, resolveWireframePalette } from '../theme/wireframeTheme';
@@ -6,6 +6,7 @@ import { ICON_BY_ID } from '../data/icons';
 import { getStickerDataUri } from '../data/stickers';
 import { vectorPath, vectorTransform } from './vectorPath';
 import type { drawMidFiWireframe } from './renderMidFiWireframe';
+import { drawBlueprintDimensions, wrapContextForRenderMode } from './renderModeContext';
 
 export type DrawingContext = Pick<CanvasRenderingContext2D,
   'arc' | 'arcTo' | 'beginPath' | 'bezierCurveTo' | 'clip' | 'closePath' |
@@ -15,7 +16,7 @@ export type DrawingContext = Pick<CanvasRenderingContext2D,
   'shadowBlur' | 'shadowColor' | 'shadowOffsetY' | 'stroke' | 'strokeStyle' |
   'textAlign' | 'textBaseline' | 'translate'
 > & Partial<Pick<CanvasRenderingContext2D, 'drawImage' | 'filter'>> & {
-  renderOptions?: { sketchMode: boolean; fastRender: boolean; wireframeTheme?: WireframeTheme };
+  renderOptions?: { sketchMode: boolean; renderMode?: RenderMode; fastRender: boolean; wireframeTheme?: WireframeTheme };
   drawMidFi?: typeof drawMidFiWireframe;
   paintVector?: (path: string, matrix: ReturnType<typeof vectorTransform>, fill: boolean, stroke: boolean) => void;
 };
@@ -26,6 +27,10 @@ function isDarkInkColor(hex: string): boolean {
   const n = parseInt(m[1], 16);
   const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
   return (0.299 * r + 0.587 * g + 0.114 * b) < 75;
+}
+
+function isNeutralDefaultStroke(stroke?: string): boolean {
+  return !stroke || stroke === '#334155' || stroke === '#94a3b8' || stroke === '#cbd5e1';
 }
 
 function sketchJit(seed: number): number {
@@ -362,18 +367,25 @@ function traceStroke(target: Pick<DrawingContext, 'moveTo' | 'lineTo' | 'quadrat
 }
 
 export function drawElement(
-  c: DrawingContext,
+  rawCtx: DrawingContext,
   el: CanvasElement,
   editingId: string | null,
   theme: ThemeMode = 'light',
   defaultFont?: string,
-  drawEmbeddedImage?: (source: string, bounds: Bounds) => void,
+  rawDrawEmbeddedImage?: (source: string, bounds: Bounds) => void,
   prepared?: { bounds?: Bounds; strokes?: WeakMap<Point[], Path2D>; images?: { get(element: CanvasElement, source: string): HTMLImageElement | undefined; getStatus?: (source: string) => 'loaded' | 'loading' | 'error' } },
 ) {
   if (el.hidden || el.containerOnly) return;
+  const renderMode: RenderMode = rawCtx.renderOptions?.renderMode ?? (rawCtx.renderOptions?.sketchMode ? 'sketch' : 'clean');
+  const isDark = theme === 'dark';
+  const wfTheme = rawCtx.renderOptions?.wireframeTheme ?? 'slate';
+  const pal = resolveWireframePalette(el, isDark, wfTheme);
+  const c = wrapContextForRenderMode(rawCtx, renderMode, isDark);
+  const drawEmbeddedImage = rawDrawEmbeddedImage && (renderMode === 'xray' || renderMode === 'skeleton' || renderMode === 'blueprint') && typeof (c as unknown as { image?: unknown }).image === 'function'
+    ? (source: string, bounds: Bounds) => (c as unknown as { image: (s: string, b: Bounds) => void }).image(source, bounds)
+    : rawDrawEmbeddedImage;
   c.save();
   c.globalAlpha = el.opacity ?? 1;
-  const isDark = theme === 'dark';
   const ACTIVE_FONT = el.fontFamily || defaultFont || CANVAS_FONT;
   const fill = el.fill || 'transparent';
   const noStroke = el.stroke === 'transparent';
@@ -699,7 +711,7 @@ export function drawElement(
     c.shadowOffsetY = 2;
     c.beginPath();
     c.arc(cx, cy, r, 0, Math.PI * 2);
-    const pinFill = fill !== 'transparent' ? fill : '#4f46e5';
+    const pinFill = fill !== 'transparent' ? fill : pal.accent;
     c.fillStyle = pinFill;
     c.fill();
     c.shadowColor = 'transparent';
@@ -707,7 +719,7 @@ export function drawElement(
     c.lineWidth = 2.25;
     c.stroke();
     const numLabel = String(el.pinNumber ?? 1);
-    c.fillStyle = getContrastTextColor(pinFill, '#ffffff', '#0f172a');
+    c.fillStyle = fill !== 'transparent' ? getContrastTextColor(pinFill, '#ffffff', '#0f172a') : pal.onAccent;
     c.font = `700 ${Math.max(11, Math.round(r * 0.92))}px "Inter", system-ui, sans-serif`;
     c.textAlign = 'center';
     c.textBaseline = 'middle';
@@ -725,22 +737,29 @@ export function drawElement(
       const bx = cx + r + 8;
       const by = cy - boxH / 2;
       roundRectPath(c, bx, by, boxW, boxH, 8);
-      c.fillStyle = isDark ? '#232329' : '#ffffff';
+      c.fillStyle = pal.surface;
       c.fill();
-      c.strokeStyle = isDark ? '#3f3f52' : '#cbd5e1';
+      c.strokeStyle = pal.borderSubtle;
       c.lineWidth = 1.25;
       c.stroke();
-      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.fg;
       drawWrappedText(c, note, bx + 9, by + 6, maxLineW, lineH, 'left');
     }
   } else if (el.type === 'frame') {
     const radF = el.radius !== undefined ? el.radius : 12;
     roundRectPath(c, b.x, b.y, b.w, b.h, radF);
-    c.fillStyle = fill !== 'transparent' ? fill : (isDark ? 'rgba(35,35,41,0.45)' : 'rgba(255,255,255,0.65)');
-    c.fill();
+    if (fill !== 'transparent') {
+      c.fillStyle = fill;
+      c.fill();
+    } else {
+      c.fillStyle = pal.surfaceSoft;
+      c.globalAlpha = (el.opacity ?? 1) * (isDark ? 0.52 : 0.65);
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+    }
     if (!noStroke) {
       c.setLineDash(dash.length ? dash : [6, 4]);
-      c.strokeStyle = stroke;
+      c.strokeStyle = isNeutralDefaultStroke(el.stroke) ? pal.borderSubtle : stroke;
       c.lineWidth = Math.max(1.25, sw * 0.75);
       c.stroke();
       c.setLineDash([]);
@@ -751,12 +770,12 @@ export function drawElement(
       c.font = `600 12px ${ACTIVE_FONT}`;
       const tw = c.measureText(label).width + 16;
       roundRectPath(c, b.x, b.y - 26, Math.min(b.w, Math.max(58, tw)), 22, 6);
-      c.fillStyle = isDark ? '#232329' : '#ffffff';
+      c.fillStyle = pal.surface;
       c.fill();
-      c.strokeStyle = isDark ? '#34343f' : '#e6e6ef';
+      c.strokeStyle = pal.borderSubtle;
       c.lineWidth = 1;
       c.stroke();
-      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#c7c5ff' : '#4f46e5');
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.accentText;
       c.textAlign = 'left';
       c.textBaseline = 'middle';
       c.fillText(label, b.x + 8, b.y - 15, Math.max(40, b.w - 16));
@@ -1354,9 +1373,9 @@ export function drawElement(
         const by = curY + 1;
         roundRectPath(c, bx, by, boxSz, boxSz, 3.5);
         if (checked) {
-          c.fillStyle = '#4f46e5';
+          c.fillStyle = pal.accent;
           c.fill();
-          c.strokeStyle = '#ffffff';
+          c.strokeStyle = pal.onAccent;
           c.lineWidth = 1.8;
           c.beginPath();
           c.moveTo(bx + 3, by + 6.5);
@@ -1443,8 +1462,9 @@ export function drawElement(
     }
   } else if (el.type === 'note-todo') {
     // Kanban / Task Card
-    const accent = fill !== 'transparent' ? fill : '#6366f1';
-    const cardBg = isDark ? '#232329' : '#ffffff';
+    const hasCustomAccent = fill !== 'transparent';
+    const accent = hasCustomAccent ? fill : pal.accent;
+    const cardBg = pal.surface;
     const sr = el.radius !== undefined ? el.radius : 12;
     c.shadowColor = isDark ? 'rgba(0,0,0,0.35)' : 'rgba(15,23,42,0.1)';
     c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
@@ -1468,8 +1488,8 @@ export function drawElement(
     c.restore();
 
     roundRectPath(c, b.x, b.y, b.w, b.h, sr);
-    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#34343f' : '#e2e8f0');
-    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.25;
+    c.strokeStyle = !noStroke && !isNeutralDefaultStroke(el.stroke) ? stroke : pal.borderSubtle;
+    c.lineWidth = !noStroke && !isNeutralDefaultStroke(el.stroke) ? (el.strokeWidth || 1.5) : 1.25;
     c.stroke();
 
     if (editingId !== el.id) {
@@ -1483,23 +1503,29 @@ export function drawElement(
       c.font = `700 10px "Inter", system-ui, sans-serif`;
       const pillW = Math.min(b.w - 32, Math.max(46, c.measureText(badge.toUpperCase()).width + 14));
       roundRectPath(c, b.x + 16, b.y + 12, pillW, 18, 9);
-      c.fillStyle = accent;
-      c.globalAlpha = (el.opacity ?? 1) * 0.16;
-      c.fill();
-      c.globalAlpha = el.opacity ?? 1;
-      c.fillStyle = accent;
+      if (hasCustomAccent) {
+        c.fillStyle = accent;
+        c.globalAlpha = (el.opacity ?? 1) * 0.16;
+        c.fill();
+        c.globalAlpha = el.opacity ?? 1;
+        c.fillStyle = accent;
+      } else {
+        c.fillStyle = pal.accentSoft;
+        c.fill();
+        c.fillStyle = pal.accentText;
+      }
       c.textAlign = 'left';
       c.textBaseline = 'middle';
       c.fillText(badge.toUpperCase(), b.x + 23, b.y + 21, pillW - 12);
 
       // Title
-      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.fg;
       c.font = `700 ${sf + 1}px ${ACTIVE_FONT}`;
       drawWrappedText(c, title, b.x + 16, b.y + 38, Math.max(40, b.w - 30), (sf + 1) * 1.32, 'left');
 
       // Footer meta
       if (meta) {
-        c.fillStyle = isDark ? '#94a3b8' : '#64748b';
+        c.fillStyle = pal.fgMuted;
         c.font = `500 11px ${ACTIVE_FONT}`;
         c.textAlign = 'left';
         c.textBaseline = 'bottom';
@@ -1658,8 +1684,10 @@ export function drawElement(
       }
     }
   } else if (el.type === 'link-card') {
-    const accent = fill !== 'transparent' ? fill : '#4f46e5';
-    const cardBg = isDark ? '#232329' : '#ffffff';
+    const hasCustomAccent = fill !== 'transparent';
+    const accent = hasCustomAccent ? fill : pal.accent;
+    const accentInk = hasCustomAccent ? accent : pal.accentText;
+    const cardBg = pal.surface;
     const sr = el.radius !== undefined ? el.radius : 12;
     c.shadowColor = isDark ? 'rgba(0,0,0,0.34)' : 'rgba(15,23,42,0.1)';
     c.shadowBlur = c.renderOptions?.fastRender ? 0 : 12;
@@ -1668,8 +1696,8 @@ export function drawElement(
     c.fillStyle = cardBg;
     c.fill();
     c.shadowColor = 'transparent';
-    c.strokeStyle = !noStroke && el.stroke ? stroke : (isDark ? '#34343f' : '#e2e8f0');
-    c.lineWidth = !noStroke && el.stroke ? (el.strokeWidth || 1.5) : 1.25;
+    c.strokeStyle = !noStroke && !isNeutralDefaultStroke(el.stroke) ? stroke : pal.borderSubtle;
+    c.lineWidth = !noStroke && !isNeutralDefaultStroke(el.stroke) ? (el.strokeWidth || 1.5) : 1.25;
     c.stroke();
 
     // Left icon tile
@@ -1677,12 +1705,17 @@ export function drawElement(
     const tx = b.x + 14;
     const ty = b.y + (b.h - tileSz) / 2;
     roundRectPath(c, tx, ty, tileSz, tileSz, 9);
-    c.fillStyle = accent;
-    c.globalAlpha = (el.opacity ?? 1) * 0.14;
-    c.fill();
-    c.globalAlpha = el.opacity ?? 1;
+    if (hasCustomAccent) {
+      c.fillStyle = accent;
+      c.globalAlpha = (el.opacity ?? 1) * 0.14;
+      c.fill();
+      c.globalAlpha = el.opacity ?? 1;
+    } else {
+      c.fillStyle = pal.accentSoft;
+      c.fill();
+    }
     // Crisp chain/link glyph
-    c.strokeStyle = accent;
+    c.strokeStyle = accentInk;
     c.lineWidth = 2;
     c.lineCap = 'round';
     const lcx = tx + tileSz / 2;
@@ -1713,14 +1746,14 @@ export function drawElement(
       const maxW = Math.max(48, b.w - (tileSz + 40));
       const sf = el.fontSize || 13;
 
-      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : (isDark ? '#f1f5f9' : '#0f172a');
+      c.fillStyle = el.textColor && el.textColor !== 'transparent' ? el.textColor : pal.fg;
       c.font = `700 ${sf}px ${ACTIVE_FONT}`;
       c.textAlign = 'left';
       c.textBaseline = 'top';
       c.fillText(title, textX, b.y + 14, maxW - 18);
 
       // External arrow badge top-right
-      c.fillStyle = accent;
+      c.fillStyle = accentInk;
       c.font = `700 12px "Inter", system-ui, sans-serif`;
       c.textAlign = 'right';
       c.fillText('↗', b.x + b.w - 13, b.y + 13);
@@ -1730,16 +1763,16 @@ export function drawElement(
         c.font = `600 10px "JetBrains Mono", ui-monospace, monospace`;
         const dw = Math.min(maxW, c.measureText(domain).width + 12);
         roundRectPath(c, textX, b.y + 14 + sf + 6, dw, 18, 6);
-        c.fillStyle = isDark ? 'rgba(148,163,184,0.14)' : '#f1f5f9';
+        c.fillStyle = pal.surfaceSoft;
         c.fill();
-        c.fillStyle = accent;
+        c.fillStyle = accentInk;
         c.textAlign = 'left';
         c.textBaseline = 'middle';
         c.fillText(domain, textX + 6, b.y + 14 + sf + 15, dw - 10);
       }
 
       if (desc && b.h >= 78) {
-        c.fillStyle = isDark ? '#94a3b8' : '#64748b';
+        c.fillStyle = pal.fgMuted;
         c.font = `500 11.5px ${ACTIVE_FONT}`;
         c.textAlign = 'left';
         c.textBaseline = 'top';
@@ -1830,13 +1863,14 @@ export function drawElement(
     const sr = el.radius !== undefined ? el.radius : 12;
     const laneNames = (el.text || 'Phase 1\nPhase 2').split('\n').filter((s) => s.trim().length > 0);
     const lanes = laneNames.length > 0 ? laneNames : ['Section'];
-    const baseFill = fill !== 'transparent' ? fill : (isDark ? 'rgba(99,102,241,0.08)' : 'rgba(99,102,241,0.05)');
-    const headerFill = fill !== 'transparent' ? fill : (isDark ? 'rgba(99,102,241,0.18)' : 'rgba(99,102,241,0.11)');
-    const borderCol = !noStroke && el.stroke ? stroke : (isDark ? 'rgba(148,163,184,0.3)' : 'rgba(100,116,139,0.28)');
+    const hasCustomFill = fill !== 'transparent';
+    const baseFill = hasCustomFill ? fill : pal.surfaceSoft;
+    const headerFill = hasCustomFill ? fill : pal.accentSoft;
+    const borderCol = !noStroke && !isNeutralDefaultStroke(el.stroke) ? stroke : pal.borderSubtle;
 
     roundRectPath(c, b.x, b.y, b.w, b.h, sr);
     c.fillStyle = baseFill;
-    c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.14 : (el.opacity ?? 1);
+    c.globalAlpha = hasCustomFill ? (el.opacity ?? 1) * 0.14 : (el.opacity ?? 1) * (isDark ? 0.48 : 0.55);
     c.fill();
     c.globalAlpha = el.opacity ?? 1;
 
@@ -1847,14 +1881,14 @@ export function drawElement(
     const sf = el.fontSize || 13;
     const labelColor = el.textColor && el.textColor !== 'transparent'
       ? el.textColor
-      : (isDark ? '#e2e8f0' : '#1e293b');
+      : (hasCustomFill ? (isDark ? '#e2e8f0' : '#1e293b') : pal.accentText);
 
     if (orient === 'horizontal') {
       const headerW = Math.min(120, Math.max(72, b.w * 0.16));
       const laneH = b.h / lanes.length;
       // Left header strip
       c.fillStyle = headerFill;
-      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
+      c.globalAlpha = hasCustomFill ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
       c.beginPath();
       c.moveTo(b.x, b.y);
       c.lineTo(b.x + headerW, b.y);
@@ -1894,7 +1928,7 @@ export function drawElement(
       const headerH = 38;
       const laneW = b.w / lanes.length;
       c.fillStyle = headerFill;
-      c.globalAlpha = fill !== 'transparent' ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
+      c.globalAlpha = hasCustomFill ? (el.opacity ?? 1) * 0.24 : (el.opacity ?? 1);
       c.beginPath();
       c.moveTo(b.x, b.y);
       c.lineTo(b.x + b.w, b.y);
@@ -1949,11 +1983,11 @@ export function drawElement(
     const headerRow = el.tableData?.headerRow ?? true;
     const headerCol = el.tableData?.headerCol ?? false;
     const sr = el.radius !== undefined ? el.radius : 10;
-    const tableBg = isDark ? '#1e1e26' : '#ffffff';
+    const tableBg = pal.surface;
     const headerBg = fill !== 'transparent'
       ? fill
-      : (isDark ? '#2b2b38' : '#f1f5f9');
-    const gridStroke = !noStroke && el.stroke ? stroke : (isDark ? '#383848' : '#cbd5e1');
+      : pal.surfaceSoft;
+    const gridStroke = !noStroke && !isNeutralDefaultStroke(el.stroke) ? stroke : pal.borderSubtle;
 
     c.shadowColor = isDark ? 'rgba(0,0,0,0.3)' : 'rgba(15,23,42,0.08)';
     c.shadowBlur = c.renderOptions?.fastRender ? 0 : 10;
@@ -2016,10 +2050,10 @@ export function drawElement(
     const sf = Math.max(10, Math.min(20, el.fontSize || 12.5));
     const baseText = el.textColor && el.textColor !== 'transparent'
       ? el.textColor
-      : (isDark ? '#e2e8f0' : '#0f172a');
+      : pal.fg;
     const mutedText = el.textColor && el.textColor !== 'transparent'
       ? el.textColor
-      : (isDark ? '#cbd5e1' : '#334155');
+      : pal.fgMuted;
     for (let rIdx = 0; rIdx < nRows; rIdx++) {
       for (let cIdx = 0; cIdx < nCols; cIdx++) {
         if (editingId === `${el.id}:${rIdx}:${cIdx}` || editingId === el.id) continue;
@@ -2044,6 +2078,9 @@ export function drawElement(
   }
 
   c.restore();
+  if (renderMode === 'blueprint' && !rawCtx.renderOptions?.fastRender) {
+    drawBlueprintDimensions(rawCtx, el, b);
+  }
 }
 
 function drawWireframe(
@@ -2058,7 +2095,7 @@ function drawWireframe(
   isDark: boolean,
   ACTIVE_FONT: string
 ) {
-  const wfTheme = c.renderOptions?.wireframeTheme ?? 'indigo';
+  const wfTheme = c.renderOptions?.wireframeTheme ?? 'slate';
   const pal = resolveWireframePalette(el, isDark, wfTheme);
   const sketch = Boolean(c.renderOptions?.sketchMode);
   const noShadow = Boolean(c.renderOptions?.fastRender || sketch);

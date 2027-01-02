@@ -1,11 +1,12 @@
 import { makeEl } from '../data/templates';
 import {
   HAND_FONTS,
-  type BoardPage, type CanvasElement, type GridMode, type HandFontId, type ThemeMode, type WireframeTheme,
+  type BoardPage, type CanvasElement, type GridMode, type HandFontId, type RenderMode, type ThemeMode, type WireframeTheme,
 } from '../types/canvas';
 import { DEFAULT_AUTO_LAYOUT } from '../utils/autoLayout';
 import { detachFromFrame } from '../utils/boardElements';
 import { syncBoundConnectors } from '../utils/geometry';
+import { RENDER_MODES } from '../utils/renderModeContext';
 
 export interface PersistedBoard {
   title: string;
@@ -15,6 +16,7 @@ export interface PersistedBoard {
   gridMode: GridMode;
   snapToGrid: boolean;
   sketchMode: boolean;
+  renderMode?: RenderMode;
   pages: BoardPage[];
   activePageId: string;
   mediaAssets?: Record<string, string>;
@@ -211,16 +213,18 @@ export function readPersistedBoard(value: unknown): { board: PersistedBoard | nu
     });
   }
   if (!pages.length) return { board: null, recovered: true };
+  const renderMode = option<RenderMode>(raw.renderMode, RENDER_MODES);
   return {
     recovered,
     board: {
       title: text(raw.title) ? raw.title : 'Mobile App Pro',
       theme: option(raw.theme, ['light', 'dark']) ?? 'light',
-      wireframeTheme: option<WireframeTheme>(raw.wireframeTheme, ['indigo', 'mono', 'ocean', 'slate']) ?? 'indigo',
+      wireframeTheme: option<WireframeTheme>(raw.wireframeTheme, ['slate', 'sage', 'terracotta', 'rose', 'cobalt', 'graphite', 'indigo', 'mono', 'ocean']) ?? 'slate',
       canvasFont: option<HandFontId>(raw.canvasFont, HAND_FONTS.map((font) => font.id)) ?? 'patrick',
       gridMode: option<GridMode>(raw.gridMode, ['dots', 'lines', 'cross', 'none']) ?? 'dots',
       snapToGrid: raw.snapToGrid === true,
-      sketchMode: raw.sketchMode === true,
+      sketchMode: renderMode ? renderMode === 'sketch' : raw.sketchMode === true,
+      ...(renderMode ? { renderMode } : {}),
       pages,
       activePageId: pages.find((page) => page.id === raw.activePageId)?.id ?? pages[0].id,
       ...(Object.keys(mediaAssets).length ? { mediaAssets } : {}),
