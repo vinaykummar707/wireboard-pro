@@ -573,12 +573,12 @@ export const ElementInspector = memo(function ElementInspector({
     const next = current.elements.map((el) => {
       if (!selSet.has(el.id) || el.locked || !isEditableText(el)) return el;
       const geo = getElementTextBoxGeometry(el, activeFontFamily, isDark);
-      const measured = measureRichTextHeight(mCtx, el.text || '', geo.w, {
+      const lineH = geo.fontSize * geo.lineHeight;
+      const measured = measureRichTextHeight(mCtx, el.text || '', geo.w, lineH, {
         fontSize: geo.fontSize,
         fontFamily: geo.fontFamily,
         fontWeight: geo.fontWeight,
         fontStyle: geo.fontStyle,
-        lineHeight: geo.lineHeight,
         letterSpacing: geo.letterSpacing,
         textTransform: geo.textTransform,
         paragraphSpacing: geo.paragraphSpacing,
